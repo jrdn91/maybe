@@ -6,7 +6,11 @@
         <%= tag.p @holding.ticker, class: "text-sm text-secondary" %>
       </div>
 
-      <%= image_tag "https://logo.synthfinance.com/ticker/#{@holding.ticker}", loading: "lazy", class: "w-9 h-9 rounded-full" %>
+      <% if (logo_url = LogoUrl.for_ticker(@holding.ticker)) %>
+        <%= image_tag logo_url, loading: "lazy", class: "w-9 h-9 rounded-full" %>
+      <% else %>
+        <%= render DS::FilledIcon.new(variant: :text, text: @holding.ticker, size: "lg", rounded: true) %>
+      <% end %>
     </div>
   <% end %>
 

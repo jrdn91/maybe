@@ -88,6 +88,14 @@ class Account < ApplicationRecord
     end
   end
 
+  # Plaid's institution logo when it sends one, else a logo for the bank's domain.
+  def institution_logo_url
+    plaid_logo = plaid_account&.plaid_item&.raw_institution_payload&.dig("logo")
+    return "data:image/png;base64,#{plaid_logo}" if plaid_logo.present?
+
+    LogoUrl.for_domain(institution_domain)
+  end
+
   def destroy_later
     mark_for_deletion!
     DestroyJob.perform_later(self)

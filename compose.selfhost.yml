@@ -42,6 +42,9 @@ x-rails-env: &rails_env
   PLAID_ENV: ${PLAID_ENV:-sandbox}
   PLAID_EU_CLIENT_ID: ${PLAID_EU_CLIENT_ID:-}
   PLAID_EU_SECRET: ${PLAID_EU_SECRET:-}
+  # Company/bank/ticker logos from logo.dev (publishable "pk_" key).
+  # Blank = Google favicons for companies, initials for tickers.
+  LOGO_DEV_PUBLISHABLE_KEY: ${LOGO_DEV_PUBLISHABLE_KEY:-}
   SYNTH_API_KEY: ${SYNTH_API_KEY:-}
   # NOTE: OpenAI features incur costs; set spend limits on your account first.
   OPENAI_ACCESS_TOKEN: ${OPENAI_ACCESS_TOKEN:-}

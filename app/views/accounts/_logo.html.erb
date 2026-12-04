@@ -7,8 +7,8 @@
   "full" => "w-full h-full"
 } %>
 
-<% if account.plaid_account_id? && account.institution_domain.present? %>
-  <%= image_tag "https://logo.synthfinance.com/#{account.institution_domain}", class: "shrink-0 rounded-full #{size_classes[size]}" %>
+<% if account.plaid_account_id? && (logo_url = account.institution_logo_url).present? %>
+  <%= image_tag logo_url, class: "shrink-0 rounded-full #{size_classes[size]}" %>
 <% elsif account.logo.attached? %>
   <%= image_tag account.logo, class: "shrink-0 rounded-full #{size_classes[size]}" %>
 <% else %>

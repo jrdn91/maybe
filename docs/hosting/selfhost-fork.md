@@ -70,6 +70,15 @@ Notes:
   automatically; if it's only reachable inside your network, trigger syncs
   from the account instead.
 
+## Logos (optional)
+
+Bank, merchant and stock ticker logos come from [logo.dev](https://logo.dev)
+when `LOGO_DEV_PUBLISHABLE_KEY` is set in `.env` to its publishable key
+(`pk_...`). That key is meant to be public (it ends up in image URLs), so
+don't use the secret key here. Without it, bank and merchant logos come from
+Google's favicon service and holdings show the ticker's initials. Apply with
+`docker compose up -d`.
+
 ## Deploying changes
 
 Make changes on your dev machine, commit and push, then on the server:
