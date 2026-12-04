@@ -36,6 +36,12 @@ x-rails-env: &rails_env
   DB_PORT: 5432
   REDIS_URL: redis://redis:6379/1
   # Optional integrations (leave blank to disable)
+  # Plaid bank linking: enabled when both client ID and secret are set.
+  PLAID_CLIENT_ID: ${PLAID_CLIENT_ID:-}
+  PLAID_SECRET: ${PLAID_SECRET:-}
+  PLAID_ENV: ${PLAID_ENV:-sandbox}
+  PLAID_EU_CLIENT_ID: ${PLAID_EU_CLIENT_ID:-}
+  PLAID_EU_SECRET: ${PLAID_EU_SECRET:-}
   SYNTH_API_KEY: ${SYNTH_API_KEY:-}
   # NOTE: OpenAI features incur costs; set spend limits on your account first.
   OPENAI_ACCESS_TOKEN: ${OPENAI_ACCESS_TOKEN:-}

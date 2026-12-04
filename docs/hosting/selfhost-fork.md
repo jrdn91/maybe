@@ -40,6 +40,36 @@ Open `http://<server-ip>:3000` and use **Create your account**.
 > somewhere safe (password manager): losing it makes encrypted fields
 > unreadable even if you still have the database.
 
+## Connecting banks with Plaid (optional)
+
+Set `PLAID_CLIENT_ID`, `PLAID_SECRET` and `PLAID_ENV` in `.env` (keys are at
+https://dashboard.plaid.com/developers/keys; the secret must match the
+environment), then recreate the app containers:
+
+```bash
+docker compose up -d
+```
+
+When adding an account, a "Link account" option then opens Plaid Link.
+Enable the Transactions, Liabilities and Investments products and the US and
+Canada countries in Plaid, as the app requests all of them.
+
+Notes:
+
+- `sandbox` uses Plaid's test banks (user `user_good`, password `pass_good`).
+- Plaid can't reach a home server for webhooks, so new transactions arrive
+  when you trigger a sync from the account, not automatically.
+- Outside Sandbox, Plaid requires the app to be served over HTTPS. The app
+  sends `https://<your-domain>/accounts` as the redirect URI, so:
+  - serve the app on a domain with a TLS certificate (see "HTTPS with a
+    domain" below), and
+  - add `https://<your-domain>/accounts` under **Allowed redirect URIs** in
+    the Plaid dashboard (Developers → API).
+- Plaid sends webhooks to `https://<your-domain>/webhooks/plaid`. If the
+  domain is reachable from the internet, new transactions sync
+  automatically; if it's only reachable inside your network, trigger syncs
+  from the account instead.
+
 ## Deploying changes
 
 Make changes on your dev machine, commit and push, then on the server:
@@ -81,9 +111,34 @@ docker compose down                 # stop (data is kept)
 
 `docker compose down -v` deletes the volumes, and with them **all your data**.
 
+## HTTPS with a domain
+
+Put a reverse proxy in front of the app (Caddy, nginx, Traefik, or a
+Cloudflare Tunnel) that holds the certificate and forwards to the app on
+port 3000. In `.env`:
+
+```bash
+APP_DOMAIN=maybe.example.com
+APP_BIND=127.0.0.1        # only the proxy on this machine talks to the app
+RAILS_ASSUME_SSL=true     # the proxy terminates TLS
+RAILS_FORCE_SSL=true      # redirect http to https, secure cookies
+```
+
+The proxy must pass the original `Host` header and set
+`X-Forwarded-Proto: https` (Caddy and most proxies do this by default).
+Then `docker compose up -d` to apply.
+
+A minimal Caddyfile, which also obtains the certificate automatically:
+
+```
+maybe.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
 ## Access from outside your home
 
-The app is plain HTTP on port 3000. Don't port-forward it to the internet.
-Prefer a VPN such as Tailscale or WireGuard. If you put it behind a reverse
-proxy with HTTPS, set `APP_BIND=127.0.0.1` and `RAILS_FORCE_SSL` /
-`RAILS_ASSUME_SSL` to `true` in `.env`.
+Never port-forward port 3000 itself: it's plain HTTP. If you expose the app
+publicly, expose only the HTTPS proxy, and keep the app's own login strong.
+A VPN such as Tailscale or WireGuard is the safer option if you don't need
+Plaid webhooks.
