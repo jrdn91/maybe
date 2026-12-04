@@ -1,0 +1,120 @@
+# ===========================================================================
+# Self-hosting compose file for this fork
+# ===========================================================================
+#
+# Unlike compose.example.yml (which pulls the archived upstream image from
+# ghcr.io/maybe-finance), this file BUILDS THE IMAGE FROM THIS REPO, so any
+# changes made in this fork end up in the running app.
+#
+# Setup (on the server):
+#   1. git clone https://github.com/jrdn91/maybe.git && cd maybe
+#   2. cp .env.selfhost.example .env   and fill in the secrets (see that file)
+#   3. docker compose up -d --build
+#      (.env sets COMPOSE_FILE=compose.selfhost.yml, so plain `docker compose`
+#       commands use this file)
+#
+# Update after pulling new commits:
+#   git pull && docker compose up -d --build
+#
+# See docs/hosting/selfhost-fork.md for backups and more.
+
+x-db-env: &db_env
+  POSTGRES_USER: ${POSTGRES_USER:-maybe_user}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+  POSTGRES_DB: ${POSTGRES_DB:-maybe_production}
+
+x-rails-env: &rails_env
+  <<: *db_env
+  SECRET_KEY_BASE: ${SECRET_KEY_BASE:?Set SECRET_KEY_BASE in .env}
+  SELF_HOSTED: "true"
+  # Set both to "true" only if the app is served over HTTPS (e.g. behind a
+  # reverse proxy that terminates TLS).
+  RAILS_FORCE_SSL: ${RAILS_FORCE_SSL:-false}
+  RAILS_ASSUME_SSL: ${RAILS_ASSUME_SSL:-false}
+  APP_DOMAIN: ${APP_DOMAIN:-}
+  DB_HOST: db
+  DB_PORT: 5432
+  REDIS_URL: redis://redis:6379/1
+  # Optional integrations (leave blank to disable)
+  SYNTH_API_KEY: ${SYNTH_API_KEY:-}
+  # NOTE: OpenAI features incur costs; set spend limits on your account first.
+  OPENAI_ACCESS_TOKEN: ${OPENAI_ACCESS_TOKEN:-}
+  SMTP_ADDRESS: ${SMTP_ADDRESS:-}
+  SMTP_PORT: ${SMTP_PORT:-465}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_TLS_ENABLED: ${SMTP_TLS_ENABLED:-true}
+  EMAIL_SENDER: ${EMAIL_SENDER:-}
+
+x-app: &app
+  build:
+    context: .
+    args:
+      BUILD_COMMIT_SHA: ${BUILD_COMMIT_SHA:-selfhost}
+  image: maybe-selfhost:latest
+  restart: unless-stopped
+  environment:
+    <<: *rails_env
+  networks:
+    - maybe_net
+
+services:
+  web:
+    <<: *app
+    volumes:
+      - app-storage:/rails/storage
+    ports:
+      - "${APP_BIND:-0.0.0.0}:${APP_PORT:-3000}:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    <<: *app
+    command: bundle exec sidekiq
+    volumes:
+      - app-storage:/rails/storage
+    depends_on:
+      web:
+        condition: service_started
+      redis:
+        condition: service_healthy
+
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    environment:
+      <<: *db_env
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - maybe_net
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - maybe_net
+
+volumes:
+  app-storage:
+  postgres-data:
+  redis-data:
+
+networks:
+  maybe_net:
+    driver: bridge
