@@ -16,6 +16,7 @@ permissions:
   contents: read
   id-token: write   # Tailscale workload identity
   statuses: write   # "preview" check with the link on the PR
+  pull-requests: write  # comment with the link on the PR
 
 # One run per PR at a time; a push during a build queues the next build
 # instead of killing the current one halfway.
@@ -79,6 +80,25 @@ jobs:
           gh api "repos/${{ github.repository }}/statuses/${{ github.event.pull_request.head.sha }}" \
             -f state=success -f context=preview -f description="Preview is up" -f target_url="$PREVIEW_URL"
           echo "Preview: $PREVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment the preview link on the PR
+        if: success() && github.event.action != 'closed'
+        continue-on-error: true   # a missing comment shouldn't mark the preview failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          marker="<!-- maybe-preview -->"
+          body="$marker
+          **Preview:** $PREVIEW_URL
+          Built from ${SHA:0:7}. It updates on every push and is removed when this PR closes."
+          comments="repos/${{ github.repository }}/issues/$PR_NUMBER/comments"
+          id="$(gh api "$comments?per_page=100" --jq "[.[] | select(.body | startswith(\"$marker\"))][0].id // empty")"
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/${{ github.repository }}/issues/comments/$id" -f body="$body" >/dev/null
+          else
+            gh api "$comments" -f body="$body" >/dev/null
+          fi
 
       - name: Mark preview as failed
         if: failure() && github.event.action != 'closed'

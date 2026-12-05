@@ -225,8 +225,10 @@ In the Tailscale admin console:
    can reach everything; replace that rule with explicit ones to limit them.
 2. **Settings → Trust credentials → Credential → OpenID Connect**: issuer
    GitHub (`https://token.actions.githubusercontent.com`), subject
-   `repo:jrdn91/maybe:pull_request` (GitHub's subject for workflows run by
-   pull requests in this repo), scope **Auth Keys: Write** with tag
+   `repo:jrdn91@1076459/maybe@1482866446:pull_request` (GitHub's subject for
+   workflows run by pull requests in this repo; it includes the account and
+   repo IDs, and a failed login shows the exact value Tailscale received on
+   the credential's page), scope **Auth Keys: Write** with tag
    `tag:ci`. Copy the **Client ID** and **Audience**; they aren't secret.
    (An OAuth client with the same scope and tag works too: put its secret
    in an `oauth-secret` input instead of `audience` in the workflow.)
@@ -277,8 +279,9 @@ Then delete the private key from the server (`rm ~/maybe-preview-ci`); the
 ### 4. Try it
 
 Push a commit to an open PR. Its checks show **Preview / Deploy preview**
-with the build log, then a **preview** check whose Details link opens the
-preview. Closing the PR runs **Remove preview**.
+with the build log. When it's done, a comment on the PR links to the preview
+(updated on each push), and a **preview** check with a Details link appears
+in the checks list. Closing the PR runs **Remove preview**.
 
 For PRs that were already open before you set this up, push a commit or
 close and reopen them, or start them by hand with `bin/preview up <N>`.
