@@ -167,29 +167,52 @@ Previews are named `pr-<number>` for PRs and a slug of the branch name for
 branches. Containers are `maybe-<name>-web` / `-worker`, the database is
 `maybe_<name>`.
 
-## Automatic previews for labelled PRs (optional)
+## Automatic previews for every open PR
 
 `bin/preview sync` looks at the repo's open pull requests and:
 
-- builds a preview for each one labelled **`preview`** whose branch is in
-  this repo (never forks),
+- builds a preview for each one whose branch is in this repo (never forks),
+  most recently updated first, up to `PREVIEW_MAX` (default 3) at a time,
 - rebuilds it when new commits are pushed,
-- removes it when the PR is closed or merged, or the label is removed.
+- removes it when the PR is closed or merged (or falls outside the limit),
+  before building anything new, so memory is freed first,
+- shows a **preview** check on the PR (with a token, see below): "Building
+  preview" while it builds, then "Preview is up" with a **Details** link to
+  `https://pr-<N>.<PREVIEW_DOMAIN>`, or a failure.
 
-Previews you started by hand from a branch name are left alone.
+A commit that fails to build isn't retried every run; pushing a new commit
+to the branch retries. Previews you started by hand from a branch name are
+left alone.
 
-It needs `jq` (`sudo apt install jq`). It talks to the GitHub API without a
-token, which is enough for a public repo checked every few minutes; set
-`PREVIEW_GITHUB_TOKEN` in `.env` (a fine-grained token with read access to
-pull requests) if the repo is private.
+To build only PRs you opt in, set `PREVIEW_LABEL=preview` in `.env` and add
+that label to a PR (create it once under Issues → Labels).
 
-Create the `preview` label once on GitHub (Issues → Labels → New label), then
-run sync every 2 minutes with a systemd timer:
+### Memory
+
+Each preview runs a web and a worker container, roughly 1 GB together, and
+building one briefly uses more. With `PREVIEW_MAX=3` that's about 3 GB on
+top of production. Check what the server has free with `free -h` and lower
+or raise the limit. PRs beyond the limit wait until a slot frees up.
+
+### Token for the PR check
+
+Without a token, sync still works for a public repo; it just can't show the
+check on the PR. To get the check and link:
+
+1. GitHub → Settings → Developer settings → Fine-grained tokens → Generate
+   new token.
+2. Repository access: only `jrdn91/maybe`.
+3. Permissions: **Commit statuses: Read and write**, **Pull requests: Read**.
+4. Put it in `.env` as `PREVIEW_GITHUB_TOKEN=github_pat_...`.
+
+### Run it every 2 minutes
+
+Install `jq` (`sudo apt install jq`), then add a systemd timer:
 
 ```ini
 # /etc/systemd/system/maybe-preview-sync.service
 [Unit]
-Description=Sync Maybe preview builds with labelled PRs
+Description=Sync Maybe preview builds with open PRs
 
 [Service]
 Type=oneshot
@@ -222,20 +245,24 @@ The user needs to be in the `docker` group. A cron line
 works too. Runs never overlap: a sync that starts while another is building
 exits straight away.
 
-This polls GitHub from the server, so nothing on your network has to be
-reachable from the internet, and no GitHub Actions runner is needed. (A
-self-hosted runner is the alternative, but on a public repo it would let
-pull requests run code on your server.)
+This polls GitHub from the server, so a new PR or push shows up within
+about 2 minutes, nothing on your network has to be reachable from the
+internet, and no GitHub Actions runner is needed. The alternatives were
+weighed and left out: a self-hosted Actions runner would let pull requests
+on a public repo run code on your server, and a GitHub webhook would need
+an endpoint exposed to the internet (e.g. a Cloudflare Tunnel) for a gain of
+a minute or two.
 
 ## Settings (in `.env`)
 
 | Variable | Default | |
 |---|---|---|
 | `PREVIEW_DOMAIN` | (required) | Parent domain, e.g. `preview.example.com` |
-| `PREVIEW_LABEL` | `preview` | PR label `sync` looks for |
+| `PREVIEW_LABEL` | (empty: every open PR) | Only build PRs with this label |
+| `PREVIEW_MAX` | `3` | Most PR previews `sync` runs at once |
 | `PREVIEW_APP_NETWORK` | `<COMPOSE_PROJECT_NAME>_maybe_net` | Production's network (`docker network ls`) |
 | `PREVIEW_PROXY_NETWORK` | `maybe_previews` | Network shared with NPM |
-| `PREVIEW_GITHUB_TOKEN` | (empty) | Only for a private repo or rate limits |
+| `PREVIEW_GITHUB_TOKEN` | (empty) | Shows the preview check on PRs; needed for a private repo |
 
 ## Troubleshooting
 
