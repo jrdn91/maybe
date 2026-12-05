@@ -131,8 +131,12 @@ class Assistant::Function::GetTransactions < Assistant::Function
     )
   end
 
+  # The filters Transaction::Search accepts from the model. Anything else it
+  # sends (e.g. page_size, which is always default_page_size) is ignored.
+  SEARCH_FILTERS = %w[search amount amount_operator start_date end_date accounts categories merchants tags].freeze
+
   def call(params = {})
-    search_params = params.except("order", "page")
+    search_params = params.slice(*SEARCH_FILTERS)
 
     search = Transaction::Search.new(family, filters: search_params)
     transactions_query = search.transactions_scope
@@ -146,7 +150,7 @@ class Assistant::Function::GetTransactions < Assistant::Function
         transfer_as_outflow: { inflow_transaction: { entry: :account } },
         transfer_as_inflow: { outflow_transaction: { entry: :account } }
       ),
-      page: params["page"] || 1,
+      page: [ params["page"].to_i, 1 ].max,
       limit: default_page_size
     )
 
