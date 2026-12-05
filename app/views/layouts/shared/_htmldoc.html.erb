@@ -7,13 +7,15 @@
   data-theme="<%= theme %>"
   data-controller="theme intercom"
   data-theme-user-preference-value="<%= Current.user&.theme || "system" %>"
-  class="h-full text-primary overflow-hidden lg:overflow-auto font-sans <%= @os %>">
+  class="h-full bg-surface text-primary overflow-hidden lg:overflow-auto font-sans <%= @os %>">
   <head>
     <%= render "layouts/shared/head" %>
     <%= yield :head %>
   </head>
 
   <body class="h-full overflow-hidden lg:overflow-auto antialiased">
+    <%# iOS 26+ Home Screen app: WebKit blurs the area under the status bar unless an opaque, full-width fixed element touches the top edge. This strip gives it one, so the status bar is filled with the surface colour instead. %>
+    <div aria-hidden="true" class="lg:hidden fixed inset-x-0 top-0 z-30 h-3 bg-surface pointer-events-none"></div>
     <% if Rails.env.development? %>
       <button hidden data-controller="hotkey" data-hotkey="t t /" data-action="theme#toggle"></button>
     <% end %>
