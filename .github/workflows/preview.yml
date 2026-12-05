@@ -1,0 +1,90 @@
+# Starts a preview of each pull request on the home server, and removes it
+# when the PR closes. See docs/hosting/preview-builds.md for the one-time
+# setup (Tailscale, SSH key, secrets).
+#
+# Runs on GitHub's own runners: the PR's code is never run here. The job
+# joins the tailnet as a short-lived device, then asks the server over SSH to
+# run `bin/preview up|down <PR number>`; the server only accepts those two
+# commands from this key.
+name: Preview
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, closed]
+
+permissions:
+  contents: read
+  id-token: write   # Tailscale workload identity
+  statuses: write   # "preview" check with the link on the PR
+
+# One run per PR at a time; a push during a build queues the next build
+# instead of killing the current one halfway.
+concurrency:
+  group: preview-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+  PREVIEW_URL: https://pr-${{ github.event.pull_request.number }}.${{ vars.PREVIEW_DOMAIN }}
+
+jobs:
+  preview:
+    name: ${{ github.event.action == 'closed' && 'Remove preview' || 'Deploy preview' }}
+    # Only branches in this repo. (Fork PRs don't get secrets anyway.)
+    # Off until the PREVIEW_DOMAIN repository variable is set (see the docs).
+    if: vars.PREVIEW_DOMAIN != '' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Mark preview as building
+        if: github.event.action != 'closed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/statuses/${{ github.event.pull_request.head.sha }}" \
+            -f state=pending -f context=preview -f description="Building preview" \
+            -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Join the tailnet
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci
+          ping: ${{ secrets.PREVIEW_SSH_HOST }}
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.PREVIEW_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.PREVIEW_SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/preview_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/preview_key ~/.ssh/known_hosts
+
+      - name: ${{ github.event.action == 'closed' && 'Remove preview' || 'Build and start preview' }}
+        env:
+          SSH_TARGET: ${{ secrets.PREVIEW_SSH_USER }}@${{ secrets.PREVIEW_SSH_HOST }}
+          ACTION: ${{ github.event.action == 'closed' && 'down' || 'up' }}
+        run: |
+          ssh -i ~/.ssh/preview_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o ServerAliveInterval=30 "$SSH_TARGET" "$ACTION $PR_NUMBER"
+
+      - name: Mark preview as up
+        if: success() && github.event.action != 'closed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/statuses/${{ github.event.pull_request.head.sha }}" \
+            -f state=success -f context=preview -f description="Preview is up" -f target_url="$PREVIEW_URL"
+          echo "Preview: $PREVIEW_URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Mark preview as failed
+        if: failure() && github.event.action != 'closed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/statuses/${{ github.event.pull_request.head.sha }}" \
+            -f state=failure -f context=preview -f description="Preview failed; see the workflow log" \
+            -f target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

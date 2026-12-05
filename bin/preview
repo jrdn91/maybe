@@ -12,6 +12,7 @@
 #   bin/preview logs <PR number|branch|name>          follow its logs
 #   bin/preview list                                  show running previews
 #   bin/preview sync                                  match previews to open PRs
+#   bin/preview remote                                SSH forced command for GitHub Actions
 #
 set -euo pipefail
 
@@ -301,21 +302,59 @@ cmd_sync() {
   done 3<<<"$wanted"
 }
 
+# Entry point for GitHub Actions, run as an SSH forced command (see
+# docs/hosting/preview-builds.md). Accepts only "up <PR number>" and
+# "down <PR number>" in SSH_ORIGINAL_COMMAND, so the CI key can do nothing
+# else on the server.
+cmd_remote() {
+  local request="${SSH_ORIGINAL_COMMAND:-}" action num name count
+  if [[ ! "$request" =~ ^(up|down)\ ([0-9]{1,6})$ ]]; then
+    die "refused: '$request' (allowed: up <PR number>, down <PR number>)"
+  fi
+  action="${BASH_REMATCH[1]}"; num="${BASH_REMATCH[2]}"; name="pr-$num"
+
+  if [ "$action" = down ]; then
+    [ -d "$STATE_DIR/$name" ] || { log "no preview for PR #$num, nothing to remove"; return 0; }
+    cmd_down "$num" </dev/null
+    return 0
+  fi
+
+  if [ ! -d "$STATE_DIR/$name" ]; then
+    shopt -s nullglob
+    count=0
+    for dir in "$STATE_DIR"/pr-*/; do count=$((count + 1)); done
+    [ "$count" -lt "$PREVIEW_MAX" ] \
+      || die "already running $count PR previews (PREVIEW_MAX=$PREVIEW_MAX); close a PR or run bin/preview down on the server"
+  fi
+
+  cmd_up "$num" </dev/null
+  log "waiting for $name to pass its health check"
+  wait_until_up "$name" || die "$name started but isn't answering; see bin/preview logs $num"
+  log "$name is up: https://$name.$PREVIEW_DOMAIN"
+}
+
+# One change at a time: builds, removals and syncs share this lock.
+take_lock() {
+  mkdir -p "$STATE_DIR"
+  exec 9>"$STATE_DIR/.lock"
+  if [ "${1:-}" = "--no-wait" ]; then
+    flock -n 9 || { echo "preview: another preview change is running"; exit 0; }
+  else
+    flock 9
+  fi
+}
+
 main() {
   local cmd="${1:-}"; shift || true
   case "$cmd" in
-    up) cmd_up "$@" ;;
-    down) cmd_down "$@" ;;
-    reset-db) cmd_reset_db "$@" ;;
+    up) take_lock; cmd_up "$@" ;;
+    down) take_lock; cmd_down "$@" ;;
+    reset-db) take_lock; cmd_reset_db "$@" ;;
+    remote) take_lock; cmd_remote ;;
     logs) cmd_logs "$@" ;;
     list|ls) cmd_list ;;
-    sync)
-      mkdir -p "$STATE_DIR"
-      exec 9>"$STATE_DIR/.sync.lock"
-      flock -n 9 || { echo "preview: another sync is running"; exit 0; }
-      cmd_sync
-      ;;
-    *) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    sync) take_lock --no-wait; cmd_sync ;;
+    *) sed -n '3,16p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
   esac
 }
 
