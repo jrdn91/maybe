@@ -1,0 +1,103 @@
+# ===========================================================================
+# Preview build of one pull request, run next to the production app
+# ===========================================================================
+#
+# Don't run this file by hand: `bin/preview up <PR number|branch>` builds the
+# image, prepares the database and starts it with the right variables.
+# See docs/hosting/preview-builds.md.
+#
+# Each preview has a name: pr-<N> for a pull request, or a slug of the branch
+# name (e.g. feature-x). It is its own compose project (maybe-<name>) with a web and a
+# worker container. It has no database or Redis of its own: it joins the
+# production network and uses production's `db` and `redis` containers.
+#
+#   - Database: by default a copy of production in the same Postgres
+#     container (maybe_<name>), so PR migrations and test clicks never touch
+#     real data. With PREVIEW_DB_MODE=shared it uses the production database
+#     itself (see the docs before using that).
+#   - Redis: its own database number on the same Redis server, so its
+#     background jobs stay separate from production's.
+#   - Web: reachable as maybe-<name>-web:3000 on the preview network, which
+#     Nginx Proxy Manager also joins and routes <name>.<PREVIEW_DOMAIN> to.
+
+x-preview-env: &preview_env
+  POSTGRES_USER: ${POSTGRES_USER:-maybe_user}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+  POSTGRES_DB: ${PREVIEW_POSTGRES_DB:?Run previews through bin/preview}
+  # Same key as production: encrypted columns in the copied data must stay
+  # readable.
+  SECRET_KEY_BASE: ${SECRET_KEY_BASE:?Set SECRET_KEY_BASE in .env}
+  SELF_HOSTED: "true"
+  RAILS_FORCE_SSL: ${PREVIEW_FORCE_SSL:-true}
+  RAILS_ASSUME_SSL: ${PREVIEW_ASSUME_SSL:-true}
+  APP_DOMAIN: ${PREVIEW_NAME:?Run previews through bin/preview}.${PREVIEW_DOMAIN:?Set PREVIEW_DOMAIN in .env}
+  DB_HOST: db
+  DB_PORT: 5432
+  REDIS_URL: redis://redis:6379/${PREVIEW_REDIS_DB:?Run previews through bin/preview}
+  # "1" in shared mode: never run a PR's migrations on the production database.
+  SKIP_DB_PREPARE: ${PREVIEW_SKIP_DB_PREPARE:-0}
+  # Integrations come from production's .env. Plaid Link redirects only work
+  # on hosts listed in the Plaid dashboard, so expect linking to fail here.
+  PLAID_CLIENT_ID: ${PLAID_CLIENT_ID:-}
+  PLAID_SECRET: ${PLAID_SECRET:-}
+  PLAID_ENV: ${PLAID_ENV:-sandbox}
+  PLAID_EU_CLIENT_ID: ${PLAID_EU_CLIENT_ID:-}
+  PLAID_EU_SECRET: ${PLAID_EU_SECRET:-}
+  LOGO_DEV_PUBLISHABLE_KEY: ${LOGO_DEV_PUBLISHABLE_KEY:-}
+  SYNTH_API_KEY: ${SYNTH_API_KEY:-}
+  OLLAMA_URL: ${OLLAMA_URL:-}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+  OLLAMA_CHAT_THINKING: ${OLLAMA_CHAT_THINKING:-false}
+  OPENAI_ACCESS_TOKEN: ${OPENAI_ACCESS_TOKEN:-}
+  # Mail is off in previews so a test click can't email anyone.
+  SMTP_ADDRESS: ""
+
+x-preview-app: &preview_app
+  image: maybe-selfhost:${PREVIEW_NAME}
+  restart: unless-stopped
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  environment:
+    <<: *preview_env
+  labels:
+    maybe.preview: "true"
+    maybe.preview.name: "${PREVIEW_NAME}"
+
+services:
+  web:
+    <<: *preview_app
+    container_name: maybe-${PREVIEW_NAME}-web
+    volumes:
+      - storage:/rails/storage
+    networks:
+      - app
+      - previews
+
+  worker:
+    <<: *preview_app
+    container_name: maybe-${PREVIEW_NAME}-worker
+    command: bundle exec sidekiq
+    volumes:
+      - storage:/rails/storage
+    # Not started in shared mode (scheduled jobs would run twice on
+    # production data). bin/preview leaves it out there.
+    profiles: ["worker"]
+    depends_on:
+      web:
+        condition: service_started
+    networks:
+      - app
+
+volumes:
+  # Uploaded files start empty in a preview (production's stay untouched).
+  storage:
+
+networks:
+  # Production's network, for the `db` and `redis` hostnames.
+  app:
+    name: ${PREVIEW_APP_NETWORK:-maybe_maybe_net}
+    external: true
+  # Shared with Nginx Proxy Manager.
+  previews:
+    name: ${PREVIEW_PROXY_NETWORK:-maybe_previews}
+    external: true

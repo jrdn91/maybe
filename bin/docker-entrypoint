@@ -1,7 +1,9 @@
 #!/bin/bash -e
 
-# If running the rails server then create or migrate existing database
-if [ "${1}" == "./bin/rails" ] && [ "${2}" == "server" ]; then
+# If running the rails server then create or migrate existing database.
+# SKIP_DB_PREPARE=1 turns this off (used by preview builds that share the
+# production database, so a branch's migrations never run against it).
+if [ "${1}" == "./bin/rails" ] && [ "${2}" == "server" ] && [ "${SKIP_DB_PREPARE:-0}" != "1" ]; then
   ./bin/rails db:prepare
 fi
 
