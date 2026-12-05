@@ -148,7 +148,8 @@ bin/preview up feature/new-chart  # or any branch on origin
 bin/preview list
 ```
 
-The first build of a branch takes several minutes. Then open
+The first build of a branch takes several minutes, mostly installing gems
+and compiling assets; later builds reuse Docker's cache and are faster. Then open
 `https://pr-42.preview.example.com` (or `https://feature-new-chart.preview...`)
 and sign in with your normal account (it's in the copied data).
 
