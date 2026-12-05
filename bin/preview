@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+#
+# Preview builds: run a pull request or branch next to the production app,
+# on its own subdomain, using production's Postgres and Redis containers.
+#
+# Run from the production checkout on the server (the folder with .env).
+# Full guide: docs/hosting/preview-builds.md
+#
+#   bin/preview up <PR number|branch> [--shared-db]   build and start (or update)
+#   bin/preview down <PR number|branch|name>          stop and delete it
+#   bin/preview reset-db <PR number|branch|name>      re-copy production data
+#   bin/preview logs <PR number|branch|name>          follow its logs
+#   bin/preview list                                  show running previews
+#   bin/preview sync                                  match open PRs labelled "preview"
+#
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+ENV_FILE="$ROOT/.env"
+STATE_DIR="$ROOT/tmp/previews"
+COMPOSE_PREVIEW="$ROOT/compose.preview.yml"
+
+die() { echo "preview: $*" >&2; exit 1; }
+log() { echo "==> $*"; }
+
+[ -f "$ENV_FILE" ] || die "no .env in $ROOT (run this from the production checkout)"
+
+# Reads KEY from .env without sourcing it.
+env_get() {
+  local key="$1" default="${2:-}" line
+  line="$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 || true)"
+  line="${line#*=}"
+  line="${line%\"}"; line="${line#\"}"
+  line="${line%\'}"; line="${line#\'}"
+  echo "${line:-$default}"
+}
+
+PREVIEW_DOMAIN="$(env_get PREVIEW_DOMAIN)"
+PREVIEW_LABEL="$(env_get PREVIEW_LABEL preview)"
+PREVIEW_APP_NETWORK="$(env_get PREVIEW_APP_NETWORK "$(env_get COMPOSE_PROJECT_NAME maybe)_maybe_net")"
+PREVIEW_PROXY_NETWORK="$(env_get PREVIEW_PROXY_NETWORK maybe_previews)"
+PROD_DB="$(env_get POSTGRES_DB maybe_production)"
+GITHUB_TOKEN="${GITHUB_TOKEN:-$(env_get PREVIEW_GITHUB_TOKEN)}"
+
+# Production compose commands (.env sets COMPOSE_FILE / COMPOSE_PROJECT_NAME).
+prod() { docker compose --env-file "$ENV_FILE" "$@"; }
+
+# Turns "42" into pr-42 and "feature/New thing" into feature-new-thing.
+preview_name() {
+  local ref="$1"
+  if [[ "$ref" =~ ^[0-9]+$ ]]; then
+    echo "pr-$ref"
+  elif [[ "$ref" =~ ^pr-[0-9]+$ ]]; then
+    echo "$ref"
+  else
+    echo "$ref" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-40 | sed -E 's/-+$//'
+  fi
+}
+
+db_name() { echo "maybe_${1//-/_}"; }
+
+state_get() { cat "$STATE_DIR/$1/$2" 2>/dev/null || true; }
+state_set() { mkdir -p "$STATE_DIR/$1"; echo "$3" > "$STATE_DIR/$1/$2"; }
+
+# Each preview gets its own Redis database number (production uses 1).
+redis_db_for() {
+  local name="$1" used n
+  n="$(state_get "$name" redis_db)"
+  [ -n "$n" ] && { echo "$n"; return; }
+  used="$(cat "$STATE_DIR"/*/redis_db 2>/dev/null || true)"
+  for n in $(seq 2 15); do
+    grep -qx "$n" <<<"$used" || { echo "$n"; return; }
+  done
+  die "all Redis databases 2-15 are in use; remove a preview first (bin/preview list)"
+}
+
+preview_compose() {
+  local name="$1"; shift
+  local mode redis_db pg_db skip profile=()
+  mode="$(state_get "$name" mode)"
+  redis_db="$(state_get "$name" redis_db)"
+  if [ "$mode" = "shared" ]; then
+    pg_db="$PROD_DB"; skip=1
+  else
+    pg_db="$(db_name "$name")"; skip=0; profile=(--profile worker)
+  fi
+  PREVIEW_NAME="$name" \
+  PREVIEW_POSTGRES_DB="$pg_db" \
+  PREVIEW_REDIS_DB="$redis_db" \
+  PREVIEW_SKIP_DB_PREPARE="$skip" \
+  PREVIEW_APP_NETWORK="$PREVIEW_APP_NETWORK" \
+  PREVIEW_PROXY_NETWORK="$PREVIEW_PROXY_NETWORK" \
+  COMPOSE_FILE="$COMPOSE_PREVIEW" \
+    docker compose --env-file "$ENV_FILE" -p "maybe-$name" -f "$COMPOSE_PREVIEW" "${profile[@]}" "$@"
+}
+
+ensure_networks() {
+  docker network inspect "$PREVIEW_APP_NETWORK" >/dev/null 2>&1 \
+    || die "production network $PREVIEW_APP_NETWORK not found; is production running? (set PREVIEW_APP_NETWORK in .env if it has another name)"
+  docker network inspect "$PREVIEW_PROXY_NETWORK" >/dev/null 2>&1 \
+    || { log "creating network $PREVIEW_PROXY_NETWORK (connect Nginx Proxy Manager to it once, see docs)"; docker network create "$PREVIEW_PROXY_NETWORK" >/dev/null; }
+}
+
+copy_db() {
+  local name="$1" db
+  db="$(db_name "$name")"
+  log "copying $PROD_DB to $db"
+  prod exec -T db sh -ec "
+    dropdb --if-exists --force -U \"\$POSTGRES_USER\" '$db'
+    createdb -U \"\$POSTGRES_USER\" '$db'
+    pg_dump -U \"\$POSTGRES_USER\" -Fc '$PROD_DB' | pg_restore -U \"\$POSTGRES_USER\" -d '$db' --no-owner --exit-on-error
+  "
+}
+
+drop_db() {
+  local db; db="$(db_name "$1")"
+  log "dropping database $db"
+  prod exec -T db sh -c "dropdb --if-exists --force -U \"\$POSTGRES_USER\" '$db'"
+}
+
+# Resolves a PR number or branch to a commit, fetching it from origin.
+fetch_ref() {
+  local ref="$1"
+  if [[ "$ref" =~ ^(pr-)?([0-9]+)$ ]]; then
+    git fetch --quiet origin "pull/${BASH_REMATCH[2]}/head" || die "could not fetch PR #${BASH_REMATCH[2]}"
+  else
+    git fetch --quiet origin "$ref" || die "could not fetch branch $ref"
+  fi
+  git rev-parse FETCH_HEAD
+}
+
+cmd_up() {
+  local ref="" mode="copy" force=0
+  for arg in "$@"; do
+    case "$arg" in
+      --shared-db) mode="shared" ;;
+      --force) force=1 ;;
+      *) ref="$arg" ;;
+    esac
+  done
+  [ -n "$ref" ] || die "usage: bin/preview up <PR number|branch> [--shared-db]"
+  [ -n "$PREVIEW_DOMAIN" ] || die "set PREVIEW_DOMAIN in .env (e.g. preview.example.com)"
+
+  local name sha old_mode src
+  name="$(preview_name "$ref")"
+  [ -n "$name" ] || die "can't make a preview name from '$ref'"
+  sha="$(fetch_ref "$ref")"
+  old_mode="$(state_get "$name" mode)"
+
+  if [ "$mode" = "shared" ] && [ "$force" != 1 ]; then
+    git fetch --quiet origin main
+    if [ -n "$(git diff --name-only "$(git merge-base FETCH_HEAD "$sha")" "$sha" -- db/migrate db/schema.rb)" ]; then
+      die "$ref changes the database schema; it can't share the production database (drop --shared-db, or add --force if you're sure)"
+    fi
+  fi
+
+  ensure_networks
+  state_set "$name" ref "$ref"
+  state_set "$name" redis_db "$(redis_db_for "$name")"
+
+  log "building $name at ${sha:0:12}"
+  src="$(mktemp -d)"
+  git archive "$sha" | tar -x -C "$src"
+  docker build --quiet --build-arg BUILD_COMMIT_SHA="$sha" -t "maybe-selfhost:$name" "$src" >/dev/null \
+    || { rm -rf "$src"; die "docker build failed for $name"; }
+  rm -rf "$src"
+
+  # Switching modes: remove containers first so the worker matches the mode.
+  if [ -n "$old_mode" ] && [ "$old_mode" != "$mode" ]; then
+    preview_compose "$name" down --remove-orphans
+  fi
+  state_set "$name" mode "$mode"
+
+  if [ "$mode" = "copy" ] && [ "$old_mode" != "copy" ]; then
+    copy_db "$name"
+  fi
+
+  preview_compose "$name" up -d --remove-orphans
+  state_set "$name" sha "$sha"
+  # Drop the untagged image this build replaced.
+  docker image prune -f >/dev/null 2>&1 || true
+
+  log "$name is starting: https://$name.$PREVIEW_DOMAIN"
+  [ "$mode" = "shared" ] && log "shared mode: this preview reads and writes PRODUCTION data, and has no worker"
+  return 0
+}
+
+cmd_down() {
+  [ -n "${1:-}" ] || die "usage: bin/preview down <PR number|branch|name>"
+  local name; name="$(preview_name "$1")"
+  [ -d "$STATE_DIR/$name" ] || die "no preview named $name (see bin/preview list)"
+  log "removing $name"
+  preview_compose "$name" down -v --remove-orphans || true
+  [ "$(state_get "$name" mode)" = "copy" ] && drop_db "$name"
+  docker image rm "maybe-selfhost:$name" >/dev/null 2>&1 || true
+  rm -rf "${STATE_DIR:?}/$name"
+}
+
+cmd_reset_db() {
+  [ -n "${1:-}" ] || die "usage: bin/preview reset-db <PR number|branch|name>"
+  local name; name="$(preview_name "$1")"
+  [ "$(state_get "$name" mode)" = "copy" ] || die "$name is not a preview with its own database copy"
+  preview_compose "$name" stop
+  copy_db "$name"
+  preview_compose "$name" up -d
+  log "$name has fresh production data"
+}
+
+cmd_logs() {
+  [ -n "${1:-}" ] || die "usage: bin/preview logs <PR number|branch|name>"
+  preview_compose "$(preview_name "$1")" logs -f --tail 100
+}
+
+cmd_list() {
+  local dir name
+  shopt -s nullglob
+  printf "%-28s %-7s %-14s %s\n" NAME DB COMMIT URL
+  for dir in "$STATE_DIR"/*/; do
+    name="$(basename "$dir")"
+    printf "%-28s %-7s %-14s %s\n" "$name" "$(state_get "$name" mode)" "$(state_get "$name" sha | cut -c1-12)" "https://$name.$PREVIEW_DOMAIN"
+  done
+}
+
+# Builds open PRs from this repo that carry the preview label, rebuilds them
+# when new commits land, and removes PR previews whose PR closed or lost the
+# label. Branch previews started by hand are left alone.
+cmd_sync() {
+  command -v jq >/dev/null || die "sync needs jq (sudo apt install jq)"
+  local repo url auth=() prs wanted name sha line
+  url="$(git remote get-url origin)"
+  repo="$(sed -E 's#(git@|https://)github.com[:/]##; s#\.git$##' <<<"$url")"
+  [ -n "$GITHUB_TOKEN" ] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+
+  prs="$(curl -fsSL "${auth[@]}" -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/$repo/pulls?state=open&per_page=100")" || die "could not list PRs for $repo"
+
+  # Only PRs whose branch is in this repo: never build code from forks.
+  wanted="$(jq -r --arg repo "$repo" --arg label "$PREVIEW_LABEL" '
+    .[] | select(.head.repo.full_name == $repo)
+        | select(any(.labels[]; .name == $label))
+        | "\(.number) \(.head.sha)"' <<<"$prs")"
+
+  while read -r line; do
+    [ -n "$line" ] || continue
+    name="pr-${line%% *}"; sha="${line##* }"
+    if [ "$(state_get "$name" sha)" != "$sha" ]; then
+      ( cmd_up "${line%% *}" ) || echo "preview: $name failed to build, will retry next sync" >&2
+    fi
+  done <<<"$wanted"
+
+  shopt -s nullglob
+  for dir in "$STATE_DIR"/pr-*/; do
+    name="$(basename "$dir")"
+    grep -q "^${name#pr-} " <<<"$wanted" || ( cmd_down "$name" ) || echo "preview: could not remove $name" >&2
+  done
+}
+
+main() {
+  local cmd="${1:-}"; shift || true
+  case "$cmd" in
+    up) cmd_up "$@" ;;
+    down) cmd_down "$@" ;;
+    reset-db) cmd_reset_db "$@" ;;
+    logs) cmd_logs "$@" ;;
+    list|ls) cmd_list ;;
+    sync)
+      mkdir -p "$STATE_DIR"
+      exec 9>"$STATE_DIR/.sync.lock"
+      flock -n 9 || { echo "preview: another sync is running"; exit 0; }
+      cmd_sync
+      ;;
+    *) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  esac
+}
+
+main "$@"

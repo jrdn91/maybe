@@ -149,6 +149,12 @@ recreated (for example after changing `APP_NETWORK_SUBNET`), run
 `docker compose down` and then `docker compose up -d`. Your data is kept: it
 lives in volumes, and `down` without `-v` doesn't remove them.
 
+## Preview builds of pull requests
+
+To try a pull request or branch on the server before merging it, next to
+production and on its own subdomain (e.g. `https://pr-42.preview.example.com`),
+see [preview-builds.md](preview-builds.md).
+
 ## Backups
 
 The data lives in Docker volumes (`maybe_postgres-data`, `maybe_app-storage`).
