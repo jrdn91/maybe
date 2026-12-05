@@ -167,29 +167,150 @@ Previews are named `pr-<number>` for PRs and a slug of the branch name for
 branches. Containers are `maybe-<name>-web` / `-worker`, the database is
 `maybe_<name>`.
 
-## Automatic previews for labelled PRs (optional)
+## Automatic previews for every open PR
 
-`bin/preview sync` looks at the repo's open pull requests and:
+There are two ways to start and stop previews automatically. Use one, not
+both.
 
-- builds a preview for each one labelled **`preview`** whose branch is in
-  this repo (never forks),
+- **GitHub Actions (recommended).** `.github/workflows/preview.yml` runs when
+  a PR is opened, reopened, pushed to or closed, and tells the server
+  exactly which preview to build or remove. Builds start within seconds,
+  the PR shows the build log, and nothing on the server polls.
+- **A timer on the server.** `bin/preview sync` checks GitHub every 2
+  minutes and matches previews to the open PRs. No Tailscale or SSH setup,
+  but changes take up to 2 minutes to be picked up.
+
+Either way, only PRs whose branch is in this repo get a preview (never
+forks), and the PR gets a **preview** check whose **Details** link opens
+`https://pr-<N>.<PREVIEW_DOMAIN>` once it's up.
+
+### Memory
+
+Each preview runs a web and a worker container, roughly 1 GB together, and
+building one briefly uses more. With `PREVIEW_MAX=3` (the default) that's
+about 3 GB on top of production; check `free -h` and set `PREVIEW_MAX` in
+`.env` to fit. With Actions, a PR opened while the limit is reached gets a
+failed preview check saying so; close a PR (or `bin/preview down <N>`) and
+push again. The timer instead builds the most recently updated PRs.
+
+## Option A: GitHub Actions over Tailscale
+
+How it works: the workflow runs on GitHub's own runners (the PR's code never
+runs there). It joins your tailnet as a short-lived device tagged `tag:ci`,
+SSHes to the server with a key that can only run `bin/preview remote`, and
+asks for `up <N>` or `down <N>`. The server refuses anything else from that
+key. The SSH session stays open while the preview builds, so the build log
+and its success or failure show up in the PR's checks. Nothing is exposed to
+the internet; the tailnet ACL lets CI devices reach only SSH on the server.
+
+### 1. Tailscale: tag, access rule, and identity for GitHub
+
+In the Tailscale admin console:
+
+1. **Access controls**: add the tag and a rule letting it reach only SSH on
+   the server. Assuming the server is tagged `tag:server` (or use its
+   hostname/IP instead):
+
+   ```jsonc
+   "tagOwners": {
+     "tag:ci": ["autogroup:admin"],
+   },
+   "grants": [
+     { "src": ["tag:ci"], "dst": ["tag:server"], "ip": ["tcp:22"] },
+   ],
+   ```
+
+   If your policy still uses the default "allow all" rule, `tag:ci` devices
+   can reach everything; replace that rule with explicit ones to limit them.
+2. **Settings → Trust credentials → Credential → OpenID Connect**: issuer
+   GitHub (`https://token.actions.githubusercontent.com`), subject
+   `repo:jrdn91/maybe:pull_request` (GitHub's subject for workflows run by
+   pull requests in this repo), scope **Auth Keys: Write** with tag
+   `tag:ci`. Copy the **Client ID** and **Audience**; they aren't secret.
+   (An OAuth client with the same scope and tag works too: put its secret
+   in an `oauth-secret` input instead of `audience` in the workflow.)
+
+### 2. Server: an SSH key that can only run previews
+
+On the server, as the user that runs Docker (in the `docker` group):
+
+```bash
+ssh-keygen -t ed25519 -N "" -C maybe-preview-ci -f ~/maybe-preview-ci
+echo "command=\"$HOME/maybe/bin/preview remote\",restrict $(cat ~/maybe-preview-ci.pub)" >> ~/.ssh/authorized_keys
+ssh-keyscan -t ed25519 <server tailnet name> 2>/dev/null   # copy this line for step 3
+```
+
+`restrict` turns off port forwarding, terminals and agent forwarding for
+that key, and `command=` means it can only run `bin/preview remote`, which
+accepts nothing but `up <number>` and `down <number>`. The server's SSH
+daemon must listen on the tailnet address (the default, all addresses, is
+fine).
+
+Check it from another tailnet machine:
+
+```bash
+ssh -i ~/maybe-preview-ci <user>@<server tailnet name> "logs 1"   # should be refused
+```
+
+### 3. GitHub: secrets and a variable
+
+In the repo: **Settings → Secrets and variables → Actions**.
+
+Secrets:
+
+| Name | Value |
+|---|---|
+| `TS_OAUTH_CLIENT_ID` | Client ID from Tailscale step 2 |
+| `TS_AUDIENCE` | Audience from Tailscale step 2 |
+| `PREVIEW_SSH_HOST` | Server's tailnet name (e.g. `homeserver`) or 100.x IP |
+| `PREVIEW_SSH_USER` | The server user from step 2 |
+| `PREVIEW_SSH_KEY` | Contents of `~/maybe-preview-ci` (the private key) |
+| `PREVIEW_SSH_KNOWN_HOSTS` | The `ssh-keyscan` line from step 2 |
+
+Variable (Variables tab): `PREVIEW_DOMAIN` = your preview domain, e.g.
+`preview.apps.example.com`. The workflow stays off until this is set.
+
+Then delete the private key from the server (`rm ~/maybe-preview-ci`); the
+`.pub` line in `authorized_keys` is all the server needs.
+
+### 4. Try it
+
+Push a commit to an open PR. Its checks show **Preview / Deploy preview**
+with the build log, then a **preview** check whose Details link opens the
+preview. Closing the PR runs **Remove preview**.
+
+For PRs that were already open before you set this up, push a commit or
+close and reopen them, or start them by hand with `bin/preview up <N>`.
+
+## Option B: a timer on the server
+
+`bin/preview sync`:
+
+- builds a preview for each open PR from this repo, most recently updated
+  first, up to `PREVIEW_MAX`,
 - rebuilds it when new commits are pushed,
-- removes it when the PR is closed or merged, or the label is removed.
+- removes it when the PR is closed or merged (or falls outside the limit),
+  before building anything new, so memory is freed first,
+- doesn't retry a commit that failed to build until a new one is pushed.
 
-Previews you started by hand from a branch name are left alone.
+Previews you started by hand from a branch name are left alone. To build
+only PRs you opt in, set `PREVIEW_LABEL=preview` in `.env` and add that label
+to a PR (create it once under Issues → Labels).
 
-It needs `jq` (`sudo apt install jq`). It talks to the GitHub API without a
-token, which is enough for a public repo checked every few minutes; set
-`PREVIEW_GITHUB_TOKEN` in `.env` (a fine-grained token with read access to
-pull requests) if the repo is private.
+For the preview check on PRs, sync needs a token: GitHub → Settings →
+Developer settings → Fine-grained tokens, repository access `jrdn91/maybe`
+only, permissions **Commit statuses: Read and write** and **Pull requests:
+Read**, saved in `.env` as `PREVIEW_GITHUB_TOKEN`. Without it sync still
+works for a public repo, just without the check.
 
-Create the `preview` label once on GitHub (Issues → Labels → New label), then
-run sync every 2 minutes with a systemd timer:
+### Run sync every 2 minutes
+
+Install `jq` (`sudo apt install jq`), then add a systemd timer:
 
 ```ini
 # /etc/systemd/system/maybe-preview-sync.service
 [Unit]
-Description=Sync Maybe preview builds with labelled PRs
+Description=Sync Maybe preview builds with open PRs
 
 [Service]
 Type=oneshot
@@ -222,20 +343,20 @@ The user needs to be in the `docker` group. A cron line
 works too. Runs never overlap: a sync that starts while another is building
 exits straight away.
 
-This polls GitHub from the server, so nothing on your network has to be
-reachable from the internet, and no GitHub Actions runner is needed. (A
-self-hosted runner is the alternative, but on a public repo it would let
-pull requests run code on your server.)
+Not used: a self-hosted Actions runner on the server, because on a public
+repo it would let pull requests run code there, and a public webhook
+endpoint, which would expose the server to the internet.
 
 ## Settings (in `.env`)
 
 | Variable | Default | |
 |---|---|---|
 | `PREVIEW_DOMAIN` | (required) | Parent domain, e.g. `preview.example.com` |
-| `PREVIEW_LABEL` | `preview` | PR label `sync` looks for |
+| `PREVIEW_LABEL` | (empty: every open PR) | Timer only: build only PRs with this label |
+| `PREVIEW_MAX` | `3` | Most PR previews running at once |
 | `PREVIEW_APP_NETWORK` | `<COMPOSE_PROJECT_NAME>_maybe_net` | Production's network (`docker network ls`) |
 | `PREVIEW_PROXY_NETWORK` | `maybe_previews` | Network shared with NPM |
-| `PREVIEW_GITHUB_TOKEN` | (empty) | Only for a private repo or rate limits |
+| `PREVIEW_GITHUB_TOKEN` | (empty) | Timer only: shows the preview check on PRs; needed for a private repo |
 
 ## Troubleshooting
 

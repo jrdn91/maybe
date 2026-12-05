@@ -11,7 +11,8 @@
 #   bin/preview reset-db <PR number|branch|name>      re-copy production data
 #   bin/preview logs <PR number|branch|name>          follow its logs
 #   bin/preview list                                  show running previews
-#   bin/preview sync                                  match open PRs labelled "preview"
+#   bin/preview sync                                  match previews to open PRs
+#   bin/preview remote                                SSH forced command for GitHub Actions
 #
 set -euo pipefail
 
@@ -38,7 +39,8 @@ env_get() {
 }
 
 PREVIEW_DOMAIN="$(env_get PREVIEW_DOMAIN)"
-PREVIEW_LABEL="$(env_get PREVIEW_LABEL preview)"
+PREVIEW_LABEL="$(env_get PREVIEW_LABEL)"
+PREVIEW_MAX="$(env_get PREVIEW_MAX 3)"
 PREVIEW_APP_NETWORK="$(env_get PREVIEW_APP_NETWORK "$(env_get COMPOSE_PROJECT_NAME maybe)_maybe_net")"
 PREVIEW_PROXY_NETWORK="$(env_get PREVIEW_PROXY_NETWORK maybe_previews)"
 PROD_DB="$(env_get POSTGRES_DB maybe_production)"
@@ -111,13 +113,13 @@ copy_db() {
     dropdb --if-exists --force -U \"\$POSTGRES_USER\" '$db'
     createdb -U \"\$POSTGRES_USER\" '$db'
     pg_dump -U \"\$POSTGRES_USER\" -Fc '$PROD_DB' | pg_restore -U \"\$POSTGRES_USER\" -d '$db' --no-owner --exit-on-error
-  "
+  " </dev/null
 }
 
 drop_db() {
   local db; db="$(db_name "$1")"
   log "dropping database $db"
-  prod exec -T db sh -c "dropdb --if-exists --force -U \"\$POSTGRES_USER\" '$db'"
+  prod exec -T db sh -c "dropdb --if-exists --force -U \"\$POSTGRES_USER\" '$db'" </dev/null
 }
 
 # Resolves a PR number or branch to a commit, fetching it from origin.
@@ -223,55 +225,136 @@ cmd_list() {
   done
 }
 
-# Builds open PRs from this repo that carry the preview label, rebuilds them
-# when new commits land, and removes PR previews whose PR closed or lost the
-# label. Branch previews started by hand are left alone.
+github_repo() {
+  sed -E 's#(git@|https://)github.com[:/]##; s#\.git$##' <<<"$(git remote get-url origin)"
+}
+
+github_api() {
+  local auth=()
+  [ -n "$GITHUB_TOKEN" ] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+  curl -fsSL "${auth[@]}" -H "Accept: application/vnd.github+json" "$@"
+}
+
+# Shows the preview on the PR as a "preview" check with a Details link.
+# Needs PREVIEW_GITHUB_TOKEN with "Commit statuses: write"; skipped without it.
+set_pr_status() {
+  local sha="$1" state="$2" description="$3" url="${4:-}"
+  [ -n "$GITHUB_TOKEN" ] || return 0
+  github_api -X POST "https://api.github.com/repos/$(github_repo)/statuses/$sha" \
+    -d "$(jq -n --arg state "$state" --arg d "$description" --arg url "$url" \
+          '{state: $state, description: $d, context: "preview"} + (if $url == "" then {} else {target_url: $url} end)')" \
+    >/dev/null || echo "preview: could not set the PR status (check PREVIEW_GITHUB_TOKEN)" >&2
+}
+
+# Waits until the preview answers its health check (migrations done).
+wait_until_up() {
+  local name="$1" i
+  for i in $(seq 1 60); do
+    docker exec "maybe-$name-web" curl -fsS -o /dev/null http://localhost:3000/up 2>/dev/null && return 0
+    sleep 5
+  done
+  return 1
+}
+
+# Builds a preview for each open PR from this repo (or only those with
+# PREVIEW_LABEL, when set), most recently updated first, up to PREVIEW_MAX.
+# Rebuilds when new commits land, and removes PR previews whose PR closed,
+# lost the label, or fell outside the limit. Branch previews started by hand
+# are left alone.
 cmd_sync() {
   command -v jq >/dev/null || die "sync needs jq (sudo apt install jq)"
-  local repo url auth=() prs wanted name sha line
-  url="$(git remote get-url origin)"
-  repo="$(sed -E 's#(git@|https://)github.com[:/]##; s#\.git$##' <<<"$url")"
-  [ -n "$GITHUB_TOKEN" ] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+  local repo prs wanted name sha line num url
+  repo="$(github_repo)"
 
-  prs="$(curl -fsSL "${auth[@]}" -H "Accept: application/vnd.github+json" \
-    "https://api.github.com/repos/$repo/pulls?state=open&per_page=100")" || die "could not list PRs for $repo"
+  prs="$(github_api "https://api.github.com/repos/$repo/pulls?state=open&sort=updated&direction=desc&per_page=100")" \
+    || die "could not list PRs for $repo"
 
   # Only PRs whose branch is in this repo: never build code from forks.
-  wanted="$(jq -r --arg repo "$repo" --arg label "$PREVIEW_LABEL" '
-    .[] | select(.head.repo.full_name == $repo)
-        | select(any(.labels[]; .name == $label))
-        | "\(.number) \(.head.sha)"' <<<"$prs")"
+  wanted="$(jq -r --arg repo "$repo" --arg label "$PREVIEW_LABEL" --argjson max "$PREVIEW_MAX" '
+    [ .[] | select(.head.repo.full_name == $repo)
+          | select($label == "" or any(.labels[]; .name == $label)) ]
+    | .[:$max][] | "\(.number) \(.head.sha)"' <<<"$prs")"
 
-  while read -r line; do
-    [ -n "$line" ] || continue
-    name="pr-${line%% *}"; sha="${line##* }"
-    if [ "$(state_get "$name" sha)" != "$sha" ]; then
-      ( cmd_up "${line%% *}" ) || echo "preview: $name failed to build, will retry next sync" >&2
-    fi
-  done <<<"$wanted"
-
+  # Remove first, so closed PRs free memory before new ones build.
   shopt -s nullglob
   for dir in "$STATE_DIR"/pr-*/; do
     name="$(basename "$dir")"
     grep -q "^${name#pr-} " <<<"$wanted" || ( cmd_down "$name" ) || echo "preview: could not remove $name" >&2
   done
+
+  # Reads the list on fd 3: docker commands inside the loop read stdin.
+  while read -r line <&3; do
+    [ -n "$line" ] || continue
+    num="${line%% *}"; sha="${line##* }"; name="pr-$num"
+    url="https://$name.$PREVIEW_DOMAIN"
+    [ "$(state_get "$name" sha)" = "$sha" ] && continue
+    # A commit that failed once isn't retried until the branch gets a new one.
+    [ "$(state_get "$name" failed_sha)" = "$sha" ] && continue
+
+    set_pr_status "$sha" pending "Building preview"
+    if ( cmd_up "$num" </dev/null ) && wait_until_up "$name"; then
+      set_pr_status "$sha" success "Preview is up" "$url"
+    else
+      echo "preview: $name failed to build or start (bin/preview logs $num)" >&2
+      state_set "$name" failed_sha "$sha"
+      set_pr_status "$sha" failure "Preview failed to build or start; see journalctl -u maybe-preview-sync"
+    fi
+  done 3<<<"$wanted"
+}
+
+# Entry point for GitHub Actions, run as an SSH forced command (see
+# docs/hosting/preview-builds.md). Accepts only "up <PR number>" and
+# "down <PR number>" in SSH_ORIGINAL_COMMAND, so the CI key can do nothing
+# else on the server.
+cmd_remote() {
+  local request="${SSH_ORIGINAL_COMMAND:-}" action num name count
+  if [[ ! "$request" =~ ^(up|down)\ ([0-9]{1,6})$ ]]; then
+    die "refused: '$request' (allowed: up <PR number>, down <PR number>)"
+  fi
+  action="${BASH_REMATCH[1]}"; num="${BASH_REMATCH[2]}"; name="pr-$num"
+
+  if [ "$action" = down ]; then
+    [ -d "$STATE_DIR/$name" ] || { log "no preview for PR #$num, nothing to remove"; return 0; }
+    cmd_down "$num" </dev/null
+    return 0
+  fi
+
+  if [ ! -d "$STATE_DIR/$name" ]; then
+    shopt -s nullglob
+    count=0
+    for dir in "$STATE_DIR"/pr-*/; do count=$((count + 1)); done
+    [ "$count" -lt "$PREVIEW_MAX" ] \
+      || die "already running $count PR previews (PREVIEW_MAX=$PREVIEW_MAX); close a PR or run bin/preview down on the server"
+  fi
+
+  cmd_up "$num" </dev/null
+  log "waiting for $name to pass its health check"
+  wait_until_up "$name" || die "$name started but isn't answering; see bin/preview logs $num"
+  log "$name is up: https://$name.$PREVIEW_DOMAIN"
+}
+
+# One change at a time: builds, removals and syncs share this lock.
+take_lock() {
+  mkdir -p "$STATE_DIR"
+  exec 9>"$STATE_DIR/.lock"
+  if [ "${1:-}" = "--no-wait" ]; then
+    flock -n 9 || { echo "preview: another preview change is running"; exit 0; }
+  else
+    flock 9
+  fi
 }
 
 main() {
   local cmd="${1:-}"; shift || true
   case "$cmd" in
-    up) cmd_up "$@" ;;
-    down) cmd_down "$@" ;;
-    reset-db) cmd_reset_db "$@" ;;
+    up) take_lock; cmd_up "$@" ;;
+    down) take_lock; cmd_down "$@" ;;
+    reset-db) take_lock; cmd_reset_db "$@" ;;
+    remote) take_lock; cmd_remote ;;
     logs) cmd_logs "$@" ;;
     list|ls) cmd_list ;;
-    sync)
-      mkdir -p "$STATE_DIR"
-      exec 9>"$STATE_DIR/.sync.lock"
-      flock -n 9 || { echo "preview: another sync is running"; exit 0; }
-      cmd_sync
-      ;;
-    *) sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    sync) take_lock --no-wait; cmd_sync ;;
+    *) sed -n '3,16p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
   esac
 }
 
