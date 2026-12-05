@@ -46,6 +46,10 @@ x-rails-env: &rails_env
   # Blank = Google favicons for companies, initials for tickers.
   LOGO_DEV_PUBLISHABLE_KEY: ${LOGO_DEV_PUBLISHABLE_KEY:-}
   SYNTH_API_KEY: ${SYNTH_API_KEY:-}
+  # AI with a local Ollama server. Used instead of OpenAI when both are set.
+  OLLAMA_URL: ${OLLAMA_URL:-}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-}
+  OLLAMA_CHAT_THINKING: ${OLLAMA_CHAT_THINKING:-false}
   # NOTE: OpenAI features incur costs; set spend limits on your account first.
   OPENAI_ACCESS_TOKEN: ${OPENAI_ACCESS_TOKEN:-}
   SMTP_ADDRESS: ${SMTP_ADDRESS:-}
@@ -62,6 +66,10 @@ x-app: &app
       BUILD_COMMIT_SHA: ${BUILD_COMMIT_SHA:-selfhost}
   image: maybe-selfhost:latest
   restart: unless-stopped
+  # Lets the app reach services on the Docker host (e.g. Ollama) at
+  # http://host.docker.internal:<port>
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   environment:
     <<: *rails_env
   networks:
@@ -127,3 +135,10 @@ volumes:
 networks:
   maybe_net:
     driver: bridge
+    # A fixed subnet, so firewall rules that let the app reach host services
+    # (like Ollama) stay valid when the network is recreated. Set
+    # APP_NETWORK_SUBNET in .env to match your existing network
+    # (docker network inspect maybe_maybe_net) or pick a free range.
+    ipam:
+      config:
+        - subnet: ${APP_NETWORK_SUBNET:-172.28.0.0/24}

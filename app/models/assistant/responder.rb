@@ -1,6 +1,7 @@
 class Assistant::Responder
-  def initialize(message:, instructions:, function_tool_caller:, llm:)
+  def initialize(message:, instructions:, function_tool_caller:, llm:, history: [])
     @message = message
+    @history = history
     @instructions = instructions
     @function_tool_caller = function_tool_caller
     @llm = llm
@@ -11,39 +12,40 @@ class Assistant::Responder
   end
 
   def respond(previous_response_id: nil)
-    # For the first response
-    streamer = proc do |chunk|
-      case chunk.type
-      when "output_text"
-        emit(:output_text, chunk.data)
-      when "response"
-        response = chunk.data
-
-        if response.function_requests.any?
-          handle_follow_up_response(response)
-        else
-          emit(:response, { id: response.id })
-        end
-      end
-    end
-
-    get_llm_response(streamer: streamer, previous_response_id: previous_response_id)
+    request_response(previous_response_id: previous_response_id)
   end
 
   private
-    attr_reader :message, :instructions, :function_tool_caller, :llm
+    attr_reader :message, :instructions, :function_tool_caller, :llm, :history
 
-    def handle_follow_up_response(response)
+    # Each round can ask to call functions, whose results go into the next round.
+    # Requests to call functions after the last allowed round are ignored (avoids
+    # runaway LLM calls that could lead to high spend).
+    def request_response(previous_response_id: nil, function_results: [], round: 0)
       streamer = proc do |chunk|
         case chunk.type
         when "output_text"
           emit(:output_text, chunk.data)
         when "response"
-          # We do not currently support function executions for a follow-up response (avoid recursive LLM calls that could lead to high spend)
-          emit(:response, { id: chunk.data.id })
+          response = chunk.data
+
+          if response.function_requests.any? && round < max_function_rounds
+            handle_function_requests(response, function_results: function_results, round: round)
+          else
+            emit(:response, { id: response.id })
+          end
         end
       end
 
+      get_llm_response(
+        streamer: streamer,
+        functions: functions_for_round(round),
+        function_results: function_results,
+        previous_response_id: previous_response_id
+      )
+    end
+
+    def handle_function_requests(response, function_results:, round:)
       function_tool_calls = function_tool_caller.fulfill_requests(response.function_requests)
 
       emit(:response, {
@@ -51,23 +53,40 @@ class Assistant::Responder
         function_tool_calls: function_tool_calls
       })
 
-      # Get follow-up response with tool call results
-      get_llm_response(
-        streamer: streamer,
-        function_results: function_tool_calls.map(&:to_result),
-        previous_response_id: response.id
+      # All results so far: stateless providers replay them to the model;
+      # stateful ones (previous_response_id) only ever get one round here.
+      request_response(
+        previous_response_id: response.id,
+        function_results: function_results + function_tool_calls.map(&:to_result),
+        round: round + 1
       )
     end
 
-    def get_llm_response(streamer:, function_results: [], previous_response_id: nil)
+    def max_function_rounds
+      llm.respond_to?(:max_function_rounds) ? llm.max_function_rounds : 1
+    end
+
+    # Providers allowing several rounds get a final round without functions, so
+    # the model has to answer. With a single round, the follow-up keeps the
+    # function definitions, as it always has.
+    def functions_for_round(round)
+      if max_function_rounds > 1 && round >= max_function_rounds
+        []
+      else
+        function_tool_caller.function_definitions
+      end
+    end
+
+    def get_llm_response(streamer:, functions:, function_results: [], previous_response_id: nil)
       response = llm.chat_response(
         message.content,
         model: message.ai_model,
         instructions: instructions,
-        functions: function_tool_caller.function_definitions,
+        functions: functions,
         function_results: function_results,
         streamer: streamer,
-        previous_response_id: previous_response_id
+        previous_response_id: previous_response_id,
+        history: history
       )
 
       unless response.success?

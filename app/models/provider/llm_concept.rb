@@ -18,7 +18,20 @@ module Provider::LlmConcept
   ChatResponse = Data.define(:id, :model, :messages, :function_requests)
   ChatFunctionRequest = Data.define(:id, :call_id, :function_name, :function_args)
 
-  def chat_response(prompt, model:, instructions: nil, functions: [], function_results: [], streamer: nil, previous_response_id: nil)
+  # `history` is the earlier conversation as [{ role:, content: }, ...], for
+  # providers that don't keep conversation state themselves (see previous_response_id).
+  def chat_response(prompt, model:, instructions: nil, functions: [], function_results: [], streamer: nil, previous_response_id: nil, history: [])
     raise NotImplementedError, "Subclasses must implement #chat_response"
+  end
+
+  # How many rounds of function calls a chat answer may use. Each round is
+  # another LLM request, so paid providers keep this at 1.
+  def max_function_rounds
+    1
+  end
+
+  # The model chats use when the user hasn't picked one
+  def default_model
+    raise NotImplementedError, "Subclasses must implement #default_model"
   end
 end

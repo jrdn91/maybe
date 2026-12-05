@@ -18,6 +18,11 @@ class Provider::Registry
       raise Error.new("Provider '#{name}' not found in registry")
     end
 
+    # The LLM provider AI features use: Ollama when configured, else OpenAI
+    def preferred_llm_provider
+      for_concept(:llm).providers.compact.first
+    end
+
     def plaid_provider_for_region(region)
       region.to_sym == :us ? plaid_us : plaid_eu
     end
@@ -67,6 +72,19 @@ class Provider::Registry
 
         Provider::Openai.new(access_token)
       end
+
+      def ollama
+        url = ENV["OLLAMA_URL"].presence
+        model = ENV["OLLAMA_MODEL"].presence
+
+        return nil unless url && model
+
+        Provider::Ollama.new(
+          url: url,
+          model: model,
+          chat_thinking: ActiveModel::Type::Boolean.new.cast(ENV["OLLAMA_CHAT_THINKING"]) || false
+        )
+      end
   end
 
   def initialize(concept)
@@ -96,9 +114,9 @@ class Provider::Registry
       when :securities
         %i[synth]
       when :llm
-        %i[openai]
+        %i[ollama openai]
       else
-        %i[synth plaid_us plaid_eu github openai]
+        %i[synth plaid_us plaid_eu github openai ollama]
       end
     end
 end

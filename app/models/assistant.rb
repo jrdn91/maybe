@@ -1,6 +1,9 @@
 class Assistant
   include Provided, Configurable, Broadcastable
 
+  # Earlier messages sent along for providers that don't keep conversation state
+  HISTORY_MESSAGE_LIMIT = 10
+
   attr_reader :chat, :instructions
 
   class << self
@@ -23,11 +26,15 @@ class Assistant
       ai_model: message.ai_model
     )
 
+    llm = get_model_provider(message.ai_model)
+    raise "No AI provider is configured for the model \"#{message.ai_model}\"" unless llm
+
     responder = Assistant::Responder.new(
       message: message,
       instructions: instructions,
       function_tool_caller: function_tool_caller,
-      llm: get_model_provider(message.ai_model)
+      llm: llm,
+      history: conversation_history(message)
     )
 
     latest_response_id = chat.latest_assistant_response_id
@@ -49,7 +56,7 @@ class Assistant
       update_thinking("Analyzing your data...")
 
       if data[:function_tool_calls].present?
-        assistant_message.tool_calls = data[:function_tool_calls]
+        assistant_message.tool_calls.concat(data[:function_tool_calls])
         latest_response_id = data[:id]
       else
         chat.update_latest_response!(data[:id])
@@ -57,6 +64,10 @@ class Assistant
     end
 
     responder.respond(previous_response_id: latest_response_id)
+
+    if assistant_message.content.blank?
+      raise "The AI model didn't return an answer. Try asking again, or rephrasing the question."
+    end
   rescue => e
     stop_thinking
     chat.add_error(e)
@@ -64,6 +75,16 @@ class Assistant
 
   private
     attr_reader :functions
+
+    def conversation_history(message)
+      chat.messages
+        .where(type: %w[UserMessage AssistantMessage])
+        .where(created_at: ...message.created_at)
+        .where.not(id: message.id)
+        .ordered
+        .last(HISTORY_MESSAGE_LIMIT)
+        .filter_map { |m| { role: m.role, content: m.content } if m.content.present? }
+    end
 
     def function_tool_caller
       function_instances = functions.map do |fn|

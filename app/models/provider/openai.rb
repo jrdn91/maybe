@@ -10,6 +10,10 @@ class Provider::Openai < Provider
     @client = ::OpenAI::Client.new(access_token: access_token)
   end
 
+  def default_model
+    MODELS.first
+  end
+
   def supports_model?(model)
     MODELS.include?(model)
   end
@@ -38,7 +42,8 @@ class Provider::Openai < Provider
     end
   end
 
-  def chat_response(prompt, model:, instructions: nil, functions: [], function_results: [], streamer: nil, previous_response_id: nil)
+  # `history` is ignored: OpenAI keeps the conversation server-side (previous_response_id)
+  def chat_response(prompt, model:, instructions: nil, functions: [], function_results: [], streamer: nil, previous_response_id: nil, history: [])
     with_provider_response do
       chat_config = ChatConfig.new(
         functions: functions,

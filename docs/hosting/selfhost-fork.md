@@ -79,6 +79,59 @@ don't use the secret key here. Without it, bank and merchant logos come from
 Google's favicon service and holdings show the ticker's initials. Apply with
 `docker compose up -d`.
 
+## AI with a local model (Ollama, optional)
+
+The AI features (the chat assistant, and the "auto-categorize" and
+"auto-detect merchants" rule actions) can run on a model served by
+[Ollama](https://ollama.com) on the same machine, instead of OpenAI. Your
+financial data then never leaves the server.
+
+1. Install Ollama on the host and pull a model that supports tool calling
+   (filter by "Tools" at https://ollama.com/search), e.g.
+   `ollama pull qwen3.5:4b`. Pick one whose download is smaller than your
+   GPU's memory.
+2. Give it an ~8K context and let containers reach it: in
+   `sudo systemctl edit ollama` (or
+   `/etc/systemd/system/ollama.service.d/override.conf`):
+
+   ```
+   [Service]
+   Environment="OLLAMA_CONTEXT_LENGTH=8192"
+   Environment="OLLAMA_HOST=0.0.0.0:11434"
+   ```
+
+   then `sudo systemctl daemon-reload && sudo systemctl restart ollama`.
+3. Firewall port 11434 so only the app's Docker network can reach it, e.g.
+   with ufw (default deny incoming) and the subnet in `APP_NETWORK_SUBNET`:
+
+   ```bash
+   sudo ufw allow from <APP_NETWORK_SUBNET> to any port 11434 proto tcp
+   ```
+
+   Ollama has no authentication, so don't leave it open to your network.
+4. In `.env`:
+
+   ```bash
+   OLLAMA_URL=http://host.docker.internal:11434
+   OLLAMA_MODEL=qwen3.5:4b
+   ```
+
+   and apply with `docker compose up -d`. Then enable AI from the chat
+   sidebar (each user opts in once).
+
+Notes:
+
+- When both Ollama and `OPENAI_ACCESS_TOKEN` are set, Ollama is used.
+- Ollama keeps no conversation state, so each chat message carries the last
+  few messages of the conversation (trimmed to fit a small context).
+- `OLLAMA_CHAT_THINKING=true` lets models with a "thinking" mode reason before
+  answering in chat: often better answers, but slower and using more of the
+  context. Categorization and merchant detection always run without it.
+- Small models are noticeably weaker than OpenAI's at multi-step questions.
+  Categorization and merchant detection are simpler and work well.
+- Rules that use AI run after every account sync, so new transactions are
+  sent to the model automatically.
+
 ## Deploying changes
 
 Make changes on your dev machine, commit and push, then on the server:
@@ -90,6 +143,11 @@ docker compose up -d --build
 ```
 
 Database migrations run automatically when the `web` container starts.
+
+If `docker compose up` reports that the network `maybe_maybe_net` needs to be
+recreated (for example after changing `APP_NETWORK_SUBNET`), run
+`docker compose down` and then `docker compose up -d`. Your data is kept: it
+lives in volumes, and `down` without `-v` doesn't remove them.
 
 ## Backups
 

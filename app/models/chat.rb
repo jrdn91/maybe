@@ -18,6 +18,12 @@ class Chat < ApplicationRecord
       )
     end
 
+    # The model new messages use: the preferred AI provider's default, else
+    # OpenAI's (the original default, e.g. when no provider is configured yet)
+    def default_ai_model
+      Provider::Registry.preferred_llm_provider&.default_model || Provider::Openai::MODELS.first
+    end
+
     def generate_title(prompt)
       prompt.first(80)
     end

@@ -27,6 +27,46 @@ class AssistantTest < ActiveSupport::TestCase
     end
   end
 
+  test "sends earlier messages as history" do
+    @assistant.expects(:get_model_provider).with("gpt-4.1").returns(@provider)
+
+    response_chunk = provider_response_chunk(id: "1", model: "gpt-4.1", messages: [ provider_message(id: "1", text: "Hi") ], function_requests: [])
+
+    @provider.expects(:chat_response).with do |_message, **options|
+      options[:streamer].call(provider_text_chunk("Hi"))
+      options[:streamer].call(response_chunk)
+      options[:history] == [ { role: "user", content: "Can you help me understand my spending habits?" } ]
+    end.returns(provider_success_response(response_chunk.data))
+
+    @chat.expects(:add_error).never
+
+    @assistant.respond_to(@message)
+  end
+
+  test "errors when no provider supports the model" do
+    @assistant.expects(:get_model_provider).with("gpt-4.1").returns(nil)
+    @chat.expects(:add_error).with { |e| e.message.include?("No AI provider") }
+
+    @assistant.respond_to(@message)
+  end
+
+  test "shows an error when the model returns no answer" do
+    @assistant.expects(:get_model_provider).with("gpt-4.1").returns(@provider)
+
+    response_chunk = provider_response_chunk(id: "1", model: "gpt-4.1", messages: [], function_requests: [])
+
+    @provider.expects(:chat_response).with do |_message, **options|
+      options[:streamer].call(response_chunk)
+      true
+    end.returns(provider_success_response(response_chunk.data))
+
+    @chat.expects(:add_error).with { |e| e.message.include?("didn't return an answer") }
+
+    assert_no_difference "AssistantMessage.count" do
+      @assistant.respond_to(@message)
+    end
+  end
+
   test "responds to basic prompt" do
     @assistant.expects(:get_model_provider).with("gpt-4.1").returns(@provider)
 
