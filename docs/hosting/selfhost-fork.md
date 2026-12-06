@@ -128,6 +128,10 @@ Notes:
   answering in chat: often better answers, but slower and using more of the
   context. Categorization and merchant detection always run without it.
 - Small models are noticeably weaker than OpenAI's at multi-step questions.
+  Questions that page through many transactions (e.g. "recategorize all of
+  this year's brewery transactions") need more context than 8192 tokens; use
+  `OLLAMA_CONTEXT_LENGTH=16384` or more if the server has the memory, or ask
+  about a shorter date range.
   Categorization and merchant detection are simpler and work well.
 - Rules that use AI run after every account sync, so new transactions are
   sent to the model automatically.

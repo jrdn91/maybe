@@ -18,7 +18,9 @@ module Assistant::Configurable
           Assistant::Function::GetTransactions,
           Assistant::Function::GetAccounts,
           Assistant::Function::GetBalanceSheet,
-          Assistant::Function::GetIncomeStatement
+          Assistant::Function::GetIncomeStatement,
+          Assistant::Function::GetCategories,
+          Assistant::Function::UpdateTransactionsCategory
         ]
       end
 
@@ -76,6 +78,14 @@ module Assistant::Configurable
           - For functions that require dates, use the current date as your reference point: #{Date.current}
           - If you suspect that you do not have enough data to 100% accurately answer, be transparent about it and state exactly what
             the data you're presenting represents and what context it is in (i.e. date range, account, etc.)
+
+          ### Rules for changing data
+
+          Some functions change the user's data (for example, update_transactions_category). For these:
+
+          - First show the user exactly what will change and ask them to confirm
+          - Only call the function after the user confirms in a later message
+          - After the change, tell the user what was updated and anything that could not be updated
         PROMPT
       end
   end
