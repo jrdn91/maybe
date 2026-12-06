@@ -17,7 +17,9 @@ class Assistant::Function::UpdateTransactionsCategory < Assistant::Function
 
         Never call this function in the same response where you found the transactions.
 
-        - Get transaction IDs from the `id` field returned by get_transactions
+        - Get transaction IDs from the `id` field returned by get_transactions. Earlier function
+          results are not kept between messages, so after the user confirms, call get_transactions
+          again with the same filters to get the IDs
         - Get the category ID from get_categories
         - At most #{MAX_TRANSACTIONS} transaction IDs per call. For more, call it again with the next batch.
 
