@@ -69,6 +69,8 @@ class Assistant
       raise "The AI model didn't return an answer. Try asking again, or rephrasing the question."
     end
   rescue => e
+    # The error is shown in the chat, so also log it to make it findable in the server logs
+    Rails.logger.error("Assistant response failed for chat #{chat.id}: #{e.class}: #{e.message}")
     stop_thinking
     chat.add_error(e)
   end

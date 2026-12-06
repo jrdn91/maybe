@@ -156,20 +156,22 @@ class Assistant::Function::GetTransactions < Assistant::Function
 
     totals = search.totals
 
+    # Kept compact: a page of results has to fit in a small local model's context
+    # alongside the instructions and other function results. Empty fields are left out.
     normalized_transactions = paginated_transactions.map do |txn|
       entry = txn.entry
       {
+        id: txn.id,
         date: entry.date,
-        amount: entry.amount.abs,
-        currency: entry.currency,
-        formatted_amount: entry.amount_money.abs.format,
-        classification: entry.amount < 0 ? "income" : "expense",
+        name: entry.name,
+        amount: entry.amount_money.abs.format,
+        type: entry.amount < 0 ? "income" : "expense",
         account: entry.account.name,
         category: txn.category&.name,
         merchant: txn.merchant&.name,
-        tags: txn.tags.map(&:name),
-        is_transfer: txn.transfer?
-      }
+        tags: txn.tags.map(&:name).presence,
+        transfer: txn.transfer? || nil
+      }.compact
     end
 
     {
