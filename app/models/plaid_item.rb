@@ -23,7 +23,7 @@ class PlaidItem < ApplicationRecord
   scope :needs_update, -> { where(status: :requires_update) }
 
   # Self-hosters whose app isn't publicly reachable can expose just the
-  # webhook path (e.g. with Tailscale Funnel) and set PLAID_WEBHOOKS_BASE_URL
+  # webhook path (e.g. with a Cloudflare Tunnel) and set PLAID_WEBHOOKS_BASE_URL
   # to that public origin, e.g. https://server.tailnet.ts.net:8443
   def self.webhooks_url_for(region)
     base = ENV["PLAID_WEBHOOKS_BASE_URL"].presence

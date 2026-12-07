@@ -43,7 +43,7 @@ x-rails-env: &rails_env
   PLAID_EU_CLIENT_ID: ${PLAID_EU_CLIENT_ID:-}
   PLAID_EU_SECRET: ${PLAID_EU_SECRET:-}
   # Public origin Plaid sends webhooks to, when the app itself is private
-  # (e.g. a Tailscale Funnel exposing only /webhooks/plaid).
+  # (e.g. a Cloudflare Tunnel hostname exposing only /webhooks/plaid).
   PLAID_WEBHOOKS_BASE_URL: ${PLAID_WEBHOOKS_BASE_URL:-}
   # Company/bank/ticker logos from logo.dev (publishable "pk_" key).
   # Blank = Google favicons for companies, initials for tickers.
@@ -101,6 +101,23 @@ services:
         condition: service_started
       redis:
         condition: service_healthy
+
+  # Optional: Cloudflare Tunnel so Plaid webhooks can reach a private server.
+  # Starts only with COMPOSE_PROFILES=plaid-tunnel in .env. Which paths it
+  # exposes is set on the tunnel in the Cloudflare dashboard; see
+  # "Plaid webhooks through Cloudflare Tunnel" in docs/hosting/selfhost-fork.md.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    restart: unless-stopped
+    profiles: [ plaid-tunnel ]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      web:
+        condition: service_started
+    networks:
+      - maybe_net
 
   db:
     image: postgres:16
