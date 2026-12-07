@@ -57,18 +57,69 @@ Canada countries in Plaid, as the app requests all of them.
 Notes:
 
 - `sandbox` uses Plaid's test banks (user `user_good`, password `pass_good`).
-- Plaid can't reach a home server for webhooks, so new transactions arrive
-  when you trigger a sync from the account, not automatically.
+- Accounts sync on their own every 4 hours. Plaid webhooks make new
+  transactions show up sooner, but only if Plaid can reach the server (see
+  "Plaid webhooks over Tailscale Funnel" below).
 - Outside Sandbox, Plaid requires the app to be served over HTTPS. The app
   sends `https://<your-domain>/accounts` as the redirect URI, so:
   - serve the app on a domain with a TLS certificate (see "HTTPS with a
     domain" below), and
   - add `https://<your-domain>/accounts` under **Allowed redirect URIs** in
     the Plaid dashboard (Developers → API).
-- Plaid sends webhooks to `https://<your-domain>/webhooks/plaid`. If the
-  domain is reachable from the internet, new transactions sync
-  automatically; if it's only reachable inside your network, trigger syncs
-  from the account instead.
+- Plaid sends webhooks to `https://<your-domain>/webhooks/plaid`, or to
+  `PLAID_WEBHOOKS_BASE_URL` + `/webhooks/plaid` when that is set.
+
+### Plaid webhooks over Tailscale Funnel
+
+If the app is only reachable over Tailscale, Plaid's webhooks can't get in.
+Tailscale Funnel can publish just the webhook path to the internet while the
+rest of the app stays private. Webhooks are signed by Plaid and the app
+rejects any it can't verify.
+
+1. In the Tailscale admin console, turn on HTTPS certificates (DNS page)
+   and allow Funnel for the server (the `funnel` node attribute in the
+   access controls). The first `tailscale funnel` run prints a link to do
+   this if it's missing.
+2. On the server, publish only `/webhooks/plaid`, on its own port so nothing
+   else on that port becomes public. Replace `3000` if `APP_PORT` differs:
+
+   ```bash
+   sudo tailscale funnel --bg --https=8443 --set-path=/webhooks/plaid \
+     http://127.0.0.1:3000/webhooks/plaid
+   tailscale funnel status
+   ```
+
+   Funnel only allows ports 443, 8443 and 10000. Use 8443 (or 10000) if
+   `tailscale serve` already uses 443 for the app, because Funnel makes a
+   whole port public.
+3. Check it from outside your tailnet (e.g. phone on cellular):
+
+   ```bash
+   curl -i -X POST https://<machine>.<tailnet>.ts.net:8443/webhooks/plaid
+   ```
+
+   A `400` with `Invalid webhook` means the request reached Maybe and was
+   rejected for having no Plaid signature, which is what you want. Any other
+   path on that address should not reach the app.
+4. In `.env`, set the public origin (no path) and recreate the containers:
+
+   ```bash
+   PLAID_WEBHOOKS_BASE_URL=https://<machine>.<tailnet>.ts.net:8443
+   docker compose up -d
+   ```
+
+   Banks linked from now on use this URL.
+5. Point banks you already linked at the new URL:
+
+   ```bash
+   docker compose exec web bin/rails plaid:update_webhooks
+   ```
+
+   Plaid sends a `WEBHOOK_UPDATE_ACKNOWLEDGED` webhook to the new URL right
+   away. `docker compose logs web | grep "webhook URL confirmed"` showing a
+   line per bank confirms the whole path works.
+
+To turn it off: `sudo tailscale funnel --https=8443 --set-path=/webhooks/plaid off`.
 
 ## Logos (optional)
 

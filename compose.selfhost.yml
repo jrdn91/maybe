@@ -42,6 +42,9 @@ x-rails-env: &rails_env
   PLAID_ENV: ${PLAID_ENV:-sandbox}
   PLAID_EU_CLIENT_ID: ${PLAID_EU_CLIENT_ID:-}
   PLAID_EU_SECRET: ${PLAID_EU_SECRET:-}
+  # Public origin Plaid sends webhooks to, when the app itself is private
+  # (e.g. a Tailscale Funnel exposing only /webhooks/plaid).
+  PLAID_WEBHOOKS_BASE_URL: ${PLAID_WEBHOOKS_BASE_URL:-}
   # Company/bank/ticker logos from logo.dev (publishable "pk_" key).
   # Blank = Google favicons for companies, initials for tickers.
   LOGO_DEV_PUBLISHABLE_KEY: ${LOGO_DEV_PUBLISHABLE_KEY:-}
