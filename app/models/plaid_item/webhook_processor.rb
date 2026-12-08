@@ -22,6 +22,8 @@ class PlaidItem::WebhookProcessor
       plaid_item.sync_later
     when [ "HOLDINGS", "DEFAULT_UPDATE" ]
       plaid_item.sync_later
+    when [ "ITEM", "WEBHOOK_UPDATE_ACKNOWLEDGED" ]
+      Rails.logger.info("Plaid webhook URL confirmed for item #{item_id}")
     when [ "ITEM", "ERROR" ]
       if error["error_code"] == "ITEM_LOGIN_REQUIRED"
         plaid_item.update!(status: :requires_update)

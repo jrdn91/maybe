@@ -22,6 +22,25 @@ class PlaidItem < ApplicationRecord
   scope :ordered, -> { order(created_at: :desc) }
   scope :needs_update, -> { where(status: :requires_update) }
 
+  # Self-hosters whose app isn't publicly reachable can expose just the
+  # webhook path (e.g. with a Cloudflare Tunnel) and set PLAID_WEBHOOKS_BASE_URL
+  # to that public origin, e.g. https://server.tailnet.ts.net:8443
+  def self.webhooks_url_for(region)
+    base = ENV["PLAID_WEBHOOKS_BASE_URL"].presence
+    return unless base
+
+    base.chomp("/") + (region.to_s == "eu" ? "/webhooks/plaid_eu" : "/webhooks/plaid")
+  end
+
+  # Points Plaid at the current webhook URL for an item that was linked
+  # before PLAID_WEBHOOKS_BASE_URL was set (or when it changes)
+  def update_webhook!
+    url = self.class.webhooks_url_for(plaid_region)
+    raise ArgumentError, "PLAID_WEBHOOKS_BASE_URL is not set" unless url
+
+    plaid_provider.update_item_webhook(access_token: access_token, webhook_url: url)
+  end
+
   def get_update_link_token(webhooks_url:, redirect_url:)
     family.get_link_token(
       webhooks_url: webhooks_url,

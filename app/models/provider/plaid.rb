@@ -73,6 +73,15 @@ class Provider::Plaid
     client.item_public_token_exchange(request)
   end
 
+  def update_item_webhook(access_token:, webhook_url:)
+    request = Plaid::ItemWebhookUpdateRequest.new(
+      access_token: access_token,
+      webhook: webhook_url
+    )
+
+    client.item_webhook_update(request)
+  end
+
   def get_item(access_token)
     request = Plaid::ItemGetRequest.new(access_token: access_token)
     client.item_get(request)

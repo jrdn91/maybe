@@ -16,4 +16,14 @@ class PlaidItemTest < ActiveSupport::TestCase
       @plaid_item.destroy
     end
   end
+
+  test "points plaid at the configured public webhook url" do
+    ClimateControl.modify(PLAID_WEBHOOKS_BASE_URL: "https://server.example.ts.net:8443/") do
+      @plaid_provider.expects(:update_item_webhook)
+        .with(access_token: @plaid_item.access_token, webhook_url: "https://server.example.ts.net:8443/webhooks/plaid")
+        .once
+
+      @plaid_item.update_webhook!
+    end
+  end
 end

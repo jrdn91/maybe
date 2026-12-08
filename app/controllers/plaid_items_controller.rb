@@ -62,12 +62,16 @@ class PlaidItemsController < ApplicationController
     end
 
     def plaid_us_webhooks_url
+      configured = PlaidItem.webhooks_url_for(:us)
+      return configured if configured
       return webhooks_plaid_url if Rails.env.production?
 
       ENV.fetch("DEV_WEBHOOKS_URL", root_url.chomp("/")) + "/webhooks/plaid"
     end
 
     def plaid_eu_webhooks_url
+      configured = PlaidItem.webhooks_url_for(:eu)
+      return configured if configured
       return webhooks_plaid_eu_url if Rails.env.production?
 
       ENV.fetch("DEV_WEBHOOKS_URL", root_url.chomp("/")) + "/webhooks/plaid_eu"

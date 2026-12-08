@@ -57,18 +57,79 @@ Canada countries in Plaid, as the app requests all of them.
 Notes:
 
 - `sandbox` uses Plaid's test banks (user `user_good`, password `pass_good`).
-- Plaid can't reach a home server for webhooks, so new transactions arrive
-  when you trigger a sync from the account, not automatically.
+- New transactions sync automatically only when Plaid's webhooks can reach
+  the server (see "Plaid webhooks through Cloudflare Tunnel" below);
+  otherwise trigger a sync from the account.
 - Outside Sandbox, Plaid requires the app to be served over HTTPS. The app
   sends `https://<your-domain>/accounts` as the redirect URI, so:
   - serve the app on a domain with a TLS certificate (see "HTTPS with a
     domain" below), and
   - add `https://<your-domain>/accounts` under **Allowed redirect URIs** in
     the Plaid dashboard (Developers → API).
-- Plaid sends webhooks to `https://<your-domain>/webhooks/plaid`. If the
-  domain is reachable from the internet, new transactions sync
-  automatically; if it's only reachable inside your network, trigger syncs
-  from the account instead.
+- Plaid sends webhooks to `https://<your-domain>/webhooks/plaid`, or to
+  `PLAID_WEBHOOKS_BASE_URL` + `/webhooks/plaid` when that is set.
+
+### Plaid webhooks through Cloudflare Tunnel
+
+If the app is only reachable privately (e.g. over Tailscale), Plaid's
+webhooks can't get in. A Cloudflare Tunnel can publish just the webhook path
+on a subdomain of your own Cloudflare domain, with Cloudflare's certificate,
+while the app itself stays private. No router ports are opened: `cloudflared`
+connects out to Cloudflare. Webhooks are signed by Plaid and the app rejects
+any it can't verify.
+
+Use a **new subdomain** (e.g. `plaid-hooks.yourdomain.com`), not the one you
+open Maybe on. A tunnel takes over its hostname's DNS record, so putting it on
+the main hostname would make that hostname public and stop it pointing at your
+private address. Nginx Proxy Manager and your existing hostname are untouched.
+
+1. **Create the tunnel.** In the Cloudflare dashboard go to Zero Trust →
+   Networks → Tunnels → Create a tunnel → Cloudflared. Name it (e.g.
+   `maybe-plaid`) and copy the token from the Docker install command (the
+   long string after `--token`). You don't need to run that command.
+2. **Publish only the webhook path.** On the tunnel's Public Hostname tab,
+   add a hostname:
+   - Subdomain `plaid-hooks`, domain `yourdomain.com`
+   - Path `^/webhooks/plaid$`
+   - Service type `HTTP`, URL `web:3000`
+
+   Requests to any other path get the tunnel's 404 and never reach the app.
+   If step 4's first check returns 404 too, change the path to
+   `webhooks/plaid` (no anchors or leading slash).
+   Cloudflare creates the DNS record and certificate for the subdomain.
+3. **Start `cloudflared`.** In `.env`:
+
+   ```bash
+   CLOUDFLARE_TUNNEL_TOKEN=<token from step 1>
+   COMPOSE_PROFILES=plaid-tunnel
+   PLAID_WEBHOOKS_BASE_URL=https://plaid-hooks.yourdomain.com
+   ```
+
+   Then run `docker compose up -d`. The tunnel should show as Healthy in
+   the dashboard within a minute.
+4. **Check it from anywhere:**
+
+   ```bash
+   curl -i -X POST https://plaid-hooks.yourdomain.com/webhooks/plaid
+   curl -i https://plaid-hooks.yourdomain.com/
+   ```
+
+   The first should be a `400` with `Invalid webhook`. That means the request
+   reached Maybe and was rejected for having no Plaid signature, which is
+   what you want. The second should be a `404` from the tunnel.
+5. **Point banks you already linked at the new URL** (banks linked from now
+   on use it automatically):
+
+   ```bash
+   docker compose exec web bin/rails plaid:update_webhooks
+   ```
+
+   Plaid then sends a confirmation webhook for each bank.
+   `docker compose logs web | grep "webhook URL confirmed"` showing a line per
+   bank confirms the whole path works.
+
+To turn it off, remove `COMPOSE_PROFILES=plaid-tunnel` from `.env`, run
+`docker compose stop cloudflared`, and delete the tunnel in the dashboard.
 
 ## Logos (optional)
 
