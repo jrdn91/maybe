@@ -18,7 +18,9 @@
   <% end %>
 
   <%= summary_card title: t(".monthly_payment") do %>
-    <% if account.loan.rate_type.present? && account.loan.rate_type != 'fixed' %>
+    <% if account.loan.monthly_payment_amount.present? %>
+      <%= format_money(account.loan.monthly_payment_amount_money) %>
+    <% elsif account.loan.rate_type.present? && account.loan.rate_type != 'fixed' %>
       <%= t(".not_applicable") %>
     <% elsif account.loan.rate_type == 'fixed' && account.loan.monthly_payment.present? %>
       <%= format_money(account.loan.monthly_payment) %>

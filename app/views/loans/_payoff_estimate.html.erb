@@ -1,0 +1,27 @@
+<%# locals: (loan:) %>
+
+<div class="bg-container shadow-border-xs rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+  <div class="space-y-1">
+    <p class="text-sm font-medium text-secondary">Estimated payoff date</p>
+
+    <% if loan.months_to_payoff&.zero? %>
+      <p class="text-primary text-2xl font-medium">Paid off</p>
+    <% elsif loan.payment_covers_interest? %>
+      <p class="text-primary text-2xl font-medium"><%= loan.estimated_payoff_date.strftime("%B %Y") %></p>
+    <% else %>
+      <p class="text-primary text-2xl font-medium">Not reachable</p>
+    <% end %>
+  </div>
+
+  <p class="text-sm text-secondary sm:text-right">
+    <% months = loan.months_to_payoff %>
+    <% if months.nil? %>
+      A <%= format_money loan.monthly_payment_amount_money %>/mo payment doesn't cover the monthly interest, so the balance won't go down.
+    <% elsif months.positive? %>
+      <%= pluralize(months, "payment") %> of <%= format_money loan.monthly_payment_amount_money %>/mo
+      <% if months >= 12 %>
+        (about <%= distance_of_time_in_words(Date.current, loan.estimated_payoff_date) %>)
+      <% end %>
+    <% end %>
+  </p>
+</div>

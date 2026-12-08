@@ -28,6 +28,12 @@
                                  label: t("loans.form.term_months"),
                                  placeholder: t("loans.form.term_months_placeholder") %>
       </div>
+
+      <div class="flex items-center gap-2">
+        <%= loan_form.money_field :monthly_payment_amount,
+                                 label: "Monthly payment (optional)",
+                                 default_currency: Current.family.currency %>
+      </div>
     <% end %>
   </div>
 <% end %>
