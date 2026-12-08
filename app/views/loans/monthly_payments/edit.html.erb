@@ -1,0 +1,22 @@
+<%= render DS::Dialog.new do |dialog| %>
+  <% dialog.with_header(title: "Monthly payment") %>
+  <% dialog.with_body do %>
+    <%= styled_form_with model: @account.loan, url: loan_monthly_payment_path(@account), method: :patch, class: "space-y-4" do |form| %>
+      <% if @error_message.present? %>
+        <%= render DS::Alert.new(message: @error_message, variant: :error) %>
+      <% end %>
+
+      <p class="text-sm text-secondary">
+        Enter what you pay each month to see an estimated payoff date under the balance chart. Leave it blank to hide the estimate.
+      </p>
+
+      <%= form.money_field :monthly_payment_amount,
+                           label: "Monthly payment",
+                           default_currency: @account.currency,
+                           currency_value_override: @account.currency,
+                           disable_currency: true %>
+
+      <%= form.submit "Save" %>
+    <% end %>
+  <% end %>
+<% end %>

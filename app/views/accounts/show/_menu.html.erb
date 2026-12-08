@@ -3,6 +3,10 @@
 <%= render DS::Menu.new(testid: "account-menu") do |menu| %>
   <% menu.with_item(variant: "link", text: "Edit", href: edit_account_path(account), icon: "pencil-line", data: { turbo_frame: :modal }) %>
 
+  <% if account.loan? %>
+    <% menu.with_item(variant: "link", text: "Set monthly payment", href: edit_loan_monthly_payment_path(account), icon: "hand-coins", data: { turbo_frame: :modal }) %>
+  <% end %>
+
   <% unless account.crypto? %>
     <% menu.with_item(
       variant: "link",
