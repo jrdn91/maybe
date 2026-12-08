@@ -27,6 +27,7 @@ class LoanTest < ActiveSupport::TestCase
     travel_to Date.new(2026, 1, 15) do
       assert_equal 22, loan_account.loan.months_to_payoff
       assert_equal Date.new(2027, 11, 15), loan_account.loan.estimated_payoff_date
+      assert_equal "1 year, 10 months", loan_account.loan.payoff_duration_in_words
     end
   end
 

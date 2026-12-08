@@ -20,7 +20,7 @@
     <% elsif months.positive? %>
       <%= pluralize(months, "payment") %> of <%= format_money loan.monthly_payment_amount_money %>/mo
       <% if months >= 12 %>
-        (about <%= distance_of_time_in_words(Date.current, loan.estimated_payoff_date) %>)
+        (<%= loan.payoff_duration_in_words %>)
       <% end %>
     <% end %>
   </p>

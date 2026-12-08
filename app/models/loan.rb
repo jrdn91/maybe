@@ -58,6 +58,18 @@ class Loan < ApplicationRecord
     Date.current.next_month(months)
   end
 
+  # e.g. "3 years, 2 months"
+  def payoff_duration_in_words
+    months = months_to_payoff
+    return nil if months.nil?
+
+    years, remaining_months = months.divmod(12)
+    parts = []
+    parts << "#{years} #{"year".pluralize(years)}" if years.positive?
+    parts << "#{remaining_months} #{"month".pluralize(remaining_months)}" if remaining_months.positive?
+    parts.join(", ")
+  end
+
   def payment_covers_interest?
     months_to_payoff.present?
   end
