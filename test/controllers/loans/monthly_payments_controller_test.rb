@@ -28,4 +28,14 @@ class Loans::MonthlyPaymentsControllerTest < ActionDispatch::IntegrationTest
 
     assert_nil @account.loan.reload.monthly_payment_amount
   end
+
+  test "reloads the account page after saving from the dialog" do
+    patch loan_monthly_payment_path(@account),
+      params: { loan: { monthly_payment_amount: 750 } },
+      headers: { "Accept" => "text/vnd.turbo-stream.html, text/html" }
+
+    assert_response :success
+    assert_match %(action="redirect"), response.body
+    assert_match account_path(@account), response.body
+  end
 end

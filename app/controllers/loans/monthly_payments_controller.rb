@@ -6,7 +6,13 @@ class Loans::MonthlyPaymentsController < ApplicationController
 
   def update
     if @account.loan.update(monthly_payment_params)
-      redirect_back_or_to account_path(@account), notice: "Monthly payment updated"
+      flash[:notice] = "Monthly payment updated"
+
+      respond_to do |format|
+        format.html { redirect_back_or_to account_path(@account) }
+        # Reload the account page so the payoff estimate card appears/updates right away
+        format.turbo_stream { render turbo_stream: turbo_stream.action(:redirect, request.referer.presence || account_path(@account)) }
+      end
     else
       @error_message = @account.loan.errors.full_messages.join(", ")
       render :edit, status: :unprocessable_entity
