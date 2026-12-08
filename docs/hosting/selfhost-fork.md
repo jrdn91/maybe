@@ -57,9 +57,9 @@ Canada countries in Plaid, as the app requests all of them.
 Notes:
 
 - `sandbox` uses Plaid's test banks (user `user_good`, password `pass_good`).
-- Accounts sync on their own every 4 hours. Plaid webhooks make new
-  transactions show up sooner, but only if Plaid can reach the server (see
-  "Plaid webhooks through Cloudflare Tunnel" below).
+- New transactions sync automatically only when Plaid's webhooks can reach
+  the server (see "Plaid webhooks through Cloudflare Tunnel" below);
+  otherwise trigger a sync from the account.
 - Outside Sandbox, Plaid requires the app to be served over HTTPS. The app
   sends `https://<your-domain>/accounts` as the redirect URI, so:
   - serve the app on a domain with a TLS certificate (see "HTTPS with a

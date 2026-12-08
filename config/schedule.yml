@@ -18,9 +18,3 @@ run_security_health_checks:
   class: "SecurityHealthCheckJob"
   queue: "scheduled"
   description: "Runs security health checks to detect issues with security data"
-
-sync_all_families:
-  cron: "0 */4 * * *" # every 4 hours
-  class: "SyncAllFamiliesJob"
-  queue: "scheduled"
-  description: "Syncs all accounts for every family so linked accounts stay up to date"
