@@ -208,6 +208,10 @@ docker compose up -d --build
 ```
 
 Database migrations run automatically when the `web` container starts.
+`bin/deploy` does the same (pull, rebuild, restart, wait until it's up).
+
+To have GitHub do this on its own every time a PR is merged into `main`,
+see [auto-deploy.md](auto-deploy.md).
 
 If `docker compose up` reports that the network `maybe_maybe_net` needs to be
 recreated (for example after changing `APP_NETWORK_SUBNET`), run

@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+#
+# Updates the production app on the server to the latest commit on main:
+# fast-forwards this checkout, rebuilds the image and restarts web and worker
+# (migrations run when web starts), then waits for the health check.
+#
+# Run from the production checkout on the server (the folder with .env):
+#
+#   bin/deploy
+#
+# GitHub Actions runs it after every merge to main, through the same SSH
+# forced command as preview builds (bin/preview remote, "deploy").
+# Full guide: docs/hosting/auto-deploy.md
+#
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENV_FILE="$ROOT/.env"
+BRANCH=main
+
+die() { echo "deploy: $*" >&2; exit 1; }
+log() { echo "==> $*"; }
+
+prod() { docker compose --env-file "$ENV_FILE" "$@"; }
+
+# Waits until production answers its health check (migrations done).
+wait_until_up() {
+  local i
+  for i in $(seq 1 60); do
+    prod exec -T web curl -fsS -o /dev/null http://localhost:3000/up 2>/dev/null && return 0
+    sleep 5
+  done
+  return 1
+}
+
+main() {
+  cd "$ROOT"
+  [ -f "$ENV_FILE" ] || die "no .env in $ROOT (run this from the production checkout)"
+
+  local current old new
+  current="$(git symbolic-ref --short -q HEAD || true)"
+  [ "$current" = "$BRANCH" ] || die "the checkout is on '${current:-a detached commit}', not $BRANCH; run: git switch $BRANCH"
+  [ -z "$(git status --porcelain --untracked-files=no)" ] \
+    || die "the checkout has uncommitted changes to tracked files; commit or discard them first (git status)"
+
+  old="$(git rev-parse HEAD)"
+  git fetch --quiet origin "$BRANCH" || die "could not fetch $BRANCH from origin"
+  git merge --quiet --ff-only FETCH_HEAD \
+    || die "can't fast-forward to origin/$BRANCH (the checkout has commits of its own); fix it by hand"
+  new="$(git rev-parse HEAD)"
+
+  if [ "$old" = "$new" ]; then
+    log "already at ${new:0:12}, rebuilding anyway"
+  else
+    log "updating ${old:0:12} -> ${new:0:12}"
+    git --no-pager log --oneline "$old..$new" | head -n 20
+  fi
+
+  # Builds before replacing anything: if the build fails, the running app
+  # keeps running.
+  log "building and restarting"
+  BUILD_COMMIT_SHA="$new" prod up -d --build --remove-orphans </dev/null
+
+  log "waiting for the app to pass its health check"
+  wait_until_up || die "the app started but isn't answering; see: docker compose logs --tail 100 web"
+
+  # Drop the untagged image this build replaced.
+  docker image prune -f >/dev/null 2>&1 || true
+  log "deployed ${new:0:12}"
+}
+
+# One line on purpose: `git merge` above can rewrite this file while it runs,
+# and bash reads a script as it goes.
+main "$@"; exit $?
