@@ -1,0 +1,62 @@
+# Redeploys the app on the home server after every push to main (a merged
+# PR). See docs/hosting/auto-deploy.md for the one-time setup; it reuses the
+# Tailscale and SSH setup of preview builds (docs/hosting/preview-builds.md).
+#
+# Runs on GitHub's own runners. The job joins the tailnet as a short-lived
+# device, then asks the server over SSH to run `deploy`, which pulls main,
+# rebuilds the image and restarts the app (bin/deploy). The server accepts
+# only that and the preview commands from this key.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write   # Tailscale workload identity
+
+# One deploy at a time; a merge during a deploy queues the next one.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to home server
+    # Off until the AUTO_DEPLOY repository variable is "true" (see the docs).
+    if: vars.AUTO_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Join the tailnet
+        uses: tailscale/github-action@v4
+        with:
+          # A separate Tailscale credential for pushes to main, if you made
+          # one; otherwise the preview one (its subject must allow main).
+          oauth-client-id: ${{ secrets.TS_DEPLOY_OAUTH_CLIENT_ID || secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_DEPLOY_AUDIENCE || secrets.TS_AUDIENCE }}
+          tags: tag:ci
+          ping: ${{ secrets.PREVIEW_SSH_HOST }}
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.PREVIEW_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.PREVIEW_SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+
+      - name: Pull, rebuild and restart
+        env:
+          SSH_TARGET: ${{ secrets.PREVIEW_SSH_USER }}@${{ secrets.PREVIEW_SSH_HOST }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o ServerAliveInterval=30 "$SSH_TARGET" deploy
+
+      - name: Summary
+        if: success()
+        run: echo "Deployed ${GITHUB_SHA::12} to the home server." >> "$GITHUB_STEP_SUMMARY"
